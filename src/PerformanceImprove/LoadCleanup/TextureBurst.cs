@@ -38,7 +38,7 @@ namespace PerformanceImprove.LoadCleanup
         private static bool windowOpen;
         private static long windowStart;
 
-        internal static bool Enabled = true;
+        internal static bool Enabled = false;
         internal static bool RuntimeOn = true;
         internal static int Burst = 4;
         internal static bool Active;

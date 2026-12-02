@@ -1,0 +1,153 @@
+[quote][b]⚠️ Early Preview & Community Feedback Welcome[/b]
+Please note that this mod is currently in early active development and lacks extensive testing across large, long-term playthroughs and varied mod setups. Backing up your saves prior to use is strongly recommended.
+If you encounter any bugs, visual glitches, or unexpected regressions, your feedback is crucial! Please submit an issue with your diagnostic log attached on GitHub or via the Nexus Bugs tab.
+[b]Source & Issue Tracker:[/b] [url=https://github.com/NoFires/PerformanceImprove]https://github.com/NoFires/PerformanceImprove[/url]
+
+[b]⚠️ 早期测试说明与反馈邀请[/b]
+本 Mod 目前仍处于初期活跃开发阶段，尚未在复杂的长期存档与多 Mod 组合环境下经过充分验证，[b]使用前强烈建议备份您的存档[/b]。
+游玩过程中若遇到任何视觉异常、剧情卡顿或性能倒退，非常欢迎反馈！请前往 GitHub 提交 Issue 或在 Nexus 的 Bugs 专区开帖，并附上您的诊断日志。
+[b]源码与问题追踪：[/b] [url=https://github.com/NoFires/PerformanceImprove]https://github.com/NoFires/PerformanceImprove[/url][/quote]
+[quote][b]Compatibility / 兼容性说明[/b]
+Designed and tested for WotR [b]v2.7.0x[/b], alongside [b]"Performance Fixes"[/b], [b]"Wrath Patches"[/b], and [b]"ModMenu"[/b]. They do not conflict and work well together.
+If you used older standalone versions ([i]WrathLifecycleFix[/i], [i]WrathDeferredNpcViews[/i], or [i]WrathPerformanceLab[/i]), remove those folders first — everything is now combined in [i]PerformanceImprove[/i].
+
+当前针对游戏 [b]v2.7.0x[/b] 制作并实测，并与 [b]"Performance Fixes"[/b]、[b]"Wrath Patches"[/b] 及 [b]"ModMenu"[/b] 做了兼容核对，不会冲突，可以搭配使用。
+如果您之前装过旧版独立 Mod（[i]WrathLifecycleFix[/i]、[i]WrathDeferredNpcViews[/i] 或 [i]WrathPerformanceLab[/i]），安装前请先删掉旧文件夹，所有功能现已合并进 [i]PerformanceImprove[/i]。[/quote]
+[line]
+
+[size=4][b]Measured Results / 实测效果[/b][/size]
+
+Tested on my own v2.7.0x setup (52 mods for save-load tests, and a small DLC2 area for area-transition tests). Here is what actually improved load times and what didn't:
+以下是本机 v2.7.0x 下的真实游戏内测速结果（读档测于 52 Mod 主战役，进出图测于 DLC2 小区域），有效提升与未见效项均如实列出：
+
+[list]
+[*][b]Loading Old Saves with TabletopTweaks-Core[/b] [color=#5cb85c][b](Default: ON)[/b][/color]
+[b]~100 s -> ~5 s (~20x faster)[/b] on a 32 MB save created before TabletopTweaks-Core was enabled (real older save took [b]96.9 s[/b]; controlled before/after test was [b]102.8 s -> 5.1 s[/b]).
+[color=#5bc0de][i]Note:[/i][/color] If your save was already saved with TabletopTweaks-Core active, it already loads fast (~[b]2.2 s[/b]) and won't need this speedup.
+[b]带 TabletopTweaks-Core 读取老存档[/b] [color=#5cb85c][b]（默认：开启）[/b][/color]：实测一份 32 MB、在未启用 TTT Core 时保存的老存档，读档时间从 [b]约 100 秒降到约 5 秒[/b]（约 20 倍提速；原老档为 96.9 s，同内容对照为 102.8 s -> 5.1 s）。
+[color=#5bc0de][i]说明：[/i][/color]如果您的存档本身就是在开启 TTT Core 后保存的，读档原本就只需约 2.2 s，不受影响。[/*]
+
+[*][b]Faster Area Transitions (World Map / Doors / Portals)[/b] [color=#5cb85c][b](Default: ON)[/b][/color]
+[b]~3.3 s saved per transition[/b] ([b]9.9 s -> 6.6 s[/b] on a small DLC2 map). Even in lightly modded saves, the skipped duplicate cleanup pass typically took ~2.7-2.9 s each time.
+[b]常规进出图提速（大地图/进门/传送）[/b] [color=#5cb85c][b]（默认：开启）[/b][/color]：每次切图省约 [b]3.3 秒[/b]（DLC2 小区域实测 [b]9.9 s -> 6.6 s[/b]；此前少量 Mod 的日志里被跳过的重复清理每次也耗时约 2.7-2.9 s）。[/*]
+
+[*][b]Extra Cleanup Skip on Save Reload (12 GB+ RAM)[/b] [color=#d9534f][b](Default: OFF)[/b][/color]
+[b]~3.4 s saved per reload[/b] ([b]11.2 s -> 7.9 s[/b] on DLC2; peak memory [b]3.90 GB[/b] vs [b]3.87 GB[/b]). Kept OFF by default because memory impact in huge maps like Drezen hasn't been benchmarked yet — feel free to turn it ON if you have plenty of RAM.
+[b]读档时额外跳过首轮清理（需 12 GB+ 内存）[/b] [color=#d9534f][b]（默认：关闭）[/b][/color]：DLC2 重载读档省约 [b]3.4 秒[/b]（[b]11.2 s -> 7.9 s[/b]，内存峰值 3.90 GB vs 3.87 GB）。因眷泽城等大图的内存峰值尚未测，默认关闭，大内存玩家可在设置里手动开启。[/*]
+
+[*][b]Texture Queue Boost[/b] [color=#d9534f][b](Default: OFF in 0.5.4)[/b][/color]
+[b]No real speedup[/b] ([b]4.6-5.2 s ON[/b] vs [b]4.8-5.2 s OFF[/b] across 6 test runs). Turned OFF by default in 0.5.4.
+[b]角色贴图队列加速[/b] [color=#d9534f][b]（0.5.4 起默认：关闭）[/b][/color]：6 次重启对照实测为 [b]4.6-5.2 s（开）[/b] vs [b]4.8-5.2 s（关）[/b]，[b]没有测出提速收益[/b]，0.5.4 已默认关闭。[/*]
+
+[*][b]Working In-Game, Full FPS / Load-Time Benchmarks Pending:[/b] / [b]已在游戏内验证功能正常，完整对比跑分待测：[/b]
+[list]
+[*][b]Drezen NPC On-Demand Loading:[/b] Verified hiding/restoring 28/28 distant NPC models smoothly on entry (0.5.4 also fixed a bug where loading-screen pre-warming was skipped); full Drezen load-time & VRAM A/B test still pending.
+[i]眷泽城 NPC 按需加载：[/i]实机验证正常延迟并恢复 28/28 个 NPC 模型（0.5.4 已修复此前加载屏预热未触发的问题）；完整进城耗时与显存对照待测。[/*]
+[*][b]Level-Up / Respec Memory Cleanup:[/b] Verified cleaning up 21/21 leftover UI hooks on close (baseline respec grew leftover hooks from 4 to 18); helps long sessions rather than instant FPS.
+[i]升级/洗点内存清理：[/i]实机验证关闭界面时 21/21 清理完成（修前洗点对照残留从 4 涨到 18），主要防止长局内存越攒越多。[/*]
+[*][b]Sold-Junk Cleanup:[/b] Passes safety checks to keep late-game merchant inventories clean; not meant to speed up a single trade click.
+[i]商人杂物清理：[/i]用于避免后期商人列表无限膨胀卡顿，不改变单次交易速度。[/*]
+[/list]
+[/*]
+
+[*][color=#5bc0de][i]Tip / 提示：[/i][/color]The very first save load right after launching the game is always ~10 seconds slower than reloading later in the same session — that's normal game startup overhead, not caused by mods.
+每次刚打开游戏后的第一次读档，本身就会比同一局后续读档多出约 10 秒左右的初次环境初始化时间，属游戏正常现象。[/*]
+
+[*][b]Want to check your own before/after times? / 想自己测一下对比效果？[/b]
+Leave [b]Session Diagnostics[/b] ON. After loading or switching areas, check [font=Courier New]Mods/PerformanceImprove/Logs/perf-*.jsonl[/font] or search [font=Courier New]Loading is ended[/font] in [font=Courier New]GameLogFull.txt[/font]. You can also enable [font=Courier New]DebugReloadAreaKey[/font] in UMM and press [b]F11[/b] to reload your current map (without saving) and compare times ON vs OFF.
+保持[b]诊断日志[/b]开启，读档或切图后查看 [font=Courier New]Mods/PerformanceImprove/Logs/perf-*.jsonl[/font]，或在 [font=Courier New]GameLogFull.txt[/font] 里搜 [font=Courier New]Loading is ended[/font]；也可在 UMM 打开 [font=Courier New]DebugReloadAreaKey[/font] 按 [b]F11[/b] 原地重载当前地图（不存档）对比开关耗时。[/*]
+[/list]
+[line]
+
+[size=4][b]Features & Modules / 核心功能与模块[/b][/size]
+
+[list]
+[*][b]Old-Save Speedup for TabletopTweaks[/b] [color=#5cb85c][b](Default: ON)[/b][/color]
+Stops TabletopTweaks-Core from re-scanning and rewriting hundreds of unrelated files every time you load an older save that didn't have TTT recorded yet. Files that actually contain TTT data still update normally.
+[b]老存档 TTT 迁移提速[/b] [color=#5cb85c][b]（默认：开启）[/b][/color]：当用 TabletopTweaks-Core 读取早年或未带 TTT 标记的老存档时，跳过对无关文件的全盘重复扫描与重写；真正包含 TTT 内容的文件仍按原样正常升级。[/*]
+
+[*][b]Drezen NPC Models On-Demand[/b] [color=#5cb85c][b](Default: ON)[/b][/color]
+Defers loading 3D character models for distant NPCs when entering regular Drezen, keeping all quests, logic, and triggers active. Models automatically load in as your party or camera gets within 45m.
+[color=#5bc0de][i]Safeguards:[/i][/color] Party members, pets, companions, unique rigs, cutscene actors, dialogues, combat units, and story-altered Drezen variants are strictly exempt.
+[b]眷泽城 NPC 按需加载[/b] [color=#5cb85c][b]（默认：开启）[/b][/color]：进入普通眷泽城时延后远处 NPC 的 3D 模型渲染，同时完整保留逻辑实体与任务触发；当队伍或镜头靠近到 45 米内时平滑载入。
+[color=#5bc0de][i]保护机制：[/i][/color]队友、宠物、特殊外观、过场演员、对话对象、战斗单位及剧情变体眷泽城地图完全不延迟。[/*]
+
+[*][b]Level-Up / Respec Memory Cleanup[/b] [color=#5cb85c][b](Default: ON)[/b][/color]
+Cleans up leftover UI links left behind after closing character creation, respec, or level-up screens, reducing memory buildup over long sessions without causing GC stutters.
+[b]升级/洗点界面残留清理[/b] [color=#5cb85c][b]（默认：开启）[/b][/color]：在关闭升级、开卡或洗点界面后主动清理遗留引用，减少长局游玩后的内存堆积，且不会强制触发掉帧垃圾回收。[/*]
+
+[*][b]Faster Area Transitions[/b] [color=#5cb85c][b](Default: ON)[/b][/color]
+Skips a redundant second asset-cleanup pass that the game runs back-to-back during normal map transitions. Save loading still keeps both cleanup passes by default for safety.
+[b]跳过切图重复清理[/b] [color=#5cb85c][b]（默认：开启）[/b][/color]：在普通地图切换时跳过紧挨着跑两遍的重复资源清理；读档仍默认保留双重清理以确保稳妥。[/*]
+
+[*][b]Sold-Item Cleanup[/b] [color=#5cb85c][b](Default: ON)[/b][/color]
+Removes safe, stackable junk items sold by the player once the trade finishes, keeping merchant shops fast and clutter-free in long campaigns. Quest items, unique/named gear, unidentified items, unknown mod items, non-stackable gear, and the merchant's own stock are never touched.
+[color=#ff4444][b]WARNING: Purged items CANNOT be bought back. Turn this OFF if you use vendors as storage chests![/b][/color]
+[b]商人售出物精简[/b] [color=#5cb85c][b]（默认：开启）[/b][/color]：交易成交后自动清理普通的可堆叠杂物，防止后期商人库存越堆越卡。任务道具、独特/命名装备、未鉴定物品、未知 Mod 物品、不可堆叠装备与商人原有库存绝对保留。
+[color=#ff4444][b]注意：被清理的杂物无法回购！如果您习惯把商人当仓库或依赖回购功能，请关闭此开关。[/b][/color][/*]
+
+[*][b]Session Diagnostics[/b] [color=#5cb85c][b](Default: ON)[/b][/color]
+Writes loading times, character-screen timings, and memory usage snapshots to local log files so you can track bottlenecks or share useful logs when reporting bugs.
+[b]会话性能日志[/b] [color=#5cb85c][b]（默认：开启）[/b][/color]：记录过图耗时、升级界面卡顿数据与内存变化到本地日志，方便自测提速效果或反馈问题。[/*]
+
+[*][b]Optional / Experimental Toggles[/b] [color=#d9534f][b](Default: OFF)[/b][/color] / [b]可选与实验性开关[/b] [color=#d9534f][b]（默认：关闭）[/b][/color]：
+[list]
+[*][font=Courier New]SkipFirstCleanupOnSaveLoad[/font]: Also skips the first cleanup pass when loading a save (12 GB+ RAM only; saves ~3.4 s on small maps, large-map RAM impact untested).
+[i]读档跳过首次清理：[/i]读档时也跳过第一遍清理（仅 12 GB 以上内存生效；小图省约 3.4 秒，大图内存占用未测）。[/*]
+[*][font=Courier New]FastTextureWait[/font]: Steps the character texture queue faster during loading screens (tested with no real gain; left OFF by default).
+[i]贴图队列加速：[/i]读条等待贴图压缩时加快队列推进（实测无明显提速，默认关闭）。[/*]
+[*][font=Courier New]LegacySaveEnchantmentTolerance[/font]: Helps very old saves get past an outdated item-enchantment error during load (keep OFF for normal play so real errors aren't hidden).
+[i]老存档附魔容错：[/i]跳过老存档失效附魔引起的报错中断（正常游玩请保持关闭，以免掩盖真实 bug）。[/*]
+[*][font=Courier New]SpellbookCopyFast[/font]: Experimental tweak to skip re-copying known spells when opening character/level-up previews (requires Diagnostics ON).
+[i]法术书快速复制：[/i]开卡/升级预览时跳过重复添加已知法术（测试需保持诊断日志开启）。[/*]
+[*][font=Courier New]DebugReloadAreaKey[/font]: Lets you press [b]F11[/b] to reload the current map without saving, making before/after speed comparisons easy.
+[i]F11 测速快捷键：[/i]开启后按 [b]F11[/b] 可不存档重载当前区域，方便测算过图耗时对比。[/*]
+[/list]
+[/*]
+[/list]
+[line]
+
+[size=4][b]Installation & Updating / 安装与更新说明[/b][/size]
+
+[b]How to Install / 安装方法：[/b]
+[olist]
+[*]Back up your save folder / 先备份您的存档目录：
+[font=Courier New]%UserProfile%\AppData\LocalLow\Owlcat Games\Pathfinder Wrath Of The Righteous\Saved Games[/font][/*]
+[*]Drop the release zip into Unity Mod Manager, or extract the [font=Courier New]PerformanceImprove[/font] folder into your [font=Courier New]<GameDirectory>/Mods/[/font] folder.
+将压缩包拖入 Unity Mod Manager (UMM) 安装，或解压出 [font=Courier New]PerformanceImprove[/font] 文件夹放入 [font=Courier New]<游戏根目录>/Mods/[/font]。[/*]
+[*]Launch the game, press [b]Ctrl + F10[/b] to open UMM, and make sure it shows version [b]0.5.4[/b].
+启动游戏，按 [b]Ctrl + F10[/b] 打开 UMM 菜单，确认版本显示为 [b]0.5.4[/b]。[/*]
+[/olist]
+
+[b]Updating / 更新方式：[/b]
+Overwrite the mod files, keeping [font=Courier New]Mods/PerformanceImprove/Settings.xml[/font] and [font=Courier New]Logs/[/font] if you want to preserve your settings and logs.
+直接覆盖 Mod 文件即可；若想保留自己的开关设置和历史日志，请保留 [font=Courier New]Mods/PerformanceImprove/Settings.xml[/font] 和 [font=Courier New]Logs/[/font]。
+
+[b]Uninstallation / 卸载方式：[/b]
+Delete the [font=Courier New]Mods/PerformanceImprove[/font] folder. [i]Note: Uninstalling does not restore junk items already cleared by the Sold-Item Cleanup feature — load an earlier save if needed.[/i]
+直接删除 [font=Courier New]Mods/PerformanceImprove[/font] 文件夹。[i]注意：卸载不会找回已被商人清理功能删掉的杂物，如有需要请读取交易前的存档。[/i]
+
+[line]
+
+[size=4][b]Bug Reporting & Logs / 问题反馈与日志[/b][/size]
+
+If you run into a bug, missing model, or slow spot / 若遇到异常、模型缺失或卡顿问题：
+[list]
+[*]Find your session log at / 找到本地诊断日志：[font=Courier New]Mods/PerformanceImprove/Logs/perf-*.jsonl[/font][/*]
+[*]Open a report on the Nexus Bugs tab or [url=https://github.com/NoFires/PerformanceImprove/issues]GitHub Issues[/url] with your game version, mod version, [font=Courier New]Settings.xml[/font], steps to reproduce, and the log file.
+在 Nexus Bugs 区或 [url=https://github.com/NoFires/PerformanceImprove/issues]GitHub Issues[/url] 提交反馈，附上游戏版本、Mod 版本、[font=Courier New]Settings.xml[/font]、复现步骤和日志文件。[/*]
+[*][color=#5bc0de][i]Privacy note / 隐私提醒：[/i][/color]Logs include your active mod list to help spot mod conflicts. Feel free to review before uploading publicly.
+日志里会记录您当前启用的 Mod 清单以便排查冲突，公开发布前可先自行检查。[/*]
+[/list]
+
+[line]
+
+[spoiler][b]Technical Details & Changelog (For Modders) / 技术细节与更新日志（供开发者查看）[/b]
+[list]
+[*][b]Target Game Build:[/b] WotR v2.7.0x, [font=Courier New]Assembly-CSharp.dll[/font] SHA256 [font=Courier New]2cb7160b7154d4ffacc77b9c51b1eb26199e1294300f04fdfc073367b2ef8953[/font]. Verified no overlapping Harmony targets with [i]!ManyModsPerformanceFix[/i], [i]WrathPatches[/i], or [i]ModMenu[/i] on [font=Courier New]JsonUpgradeSystem.Upgrade[/font], [font=Courier New]Game.LoadArea[/font], or [font=Courier New]LoadingProcess.StartLoadingProcess[/font].[/*]
+[*][b]Offline Checks:[/b] 364 checks across 6 suites (32 lifecycle, 57 NPC views, 22 integration, 40 merchant, 35 diagnostics, 178 load cleanup), covering Harmony patching, IL/dnlib signature checks, XML round-trips, and clean unload (0 warnings, 0 errors). Plus 49-mod startup check on 0.5.4 (~0.67-0.73 s init, 0 missing probes).[/*]
+[*][b]0.5.4:[/b] Moved Drezen warmup wrapper from inlined [font=Courier New]Game.AfterSceneLoaderFinishedArea[/font] to [font=Courier New]LoadingProcess.StartLoadingProcess[/font]; decoupled [font=Courier New]SkipDuplicateLoadCleanup[/font] from the other 4 load sub-switches; removed redundant [font=Courier New]UnloadPrefix[/font] and switched [font=Courier New]Game.LoadArea[/font] reset to a void finalizer; fixed [font=Courier New]Kingmaker.EntitySystem.AreaPersistentState[/font] probe and removed per-frame [font=Courier New]SoundBanksManager.TryToUnloadBanks[/font] probe; fixed [font=Courier New]LogSink[/font] reopen to append and flushed [font=Courier New]BoundedCsv[/font] headers; changed [font=Courier New]FastTextureWait[/font] and [font=Courier New]LegacySaveEnchantmentTolerance[/font] defaults to OFF.[/*]
+[*][b]0.5.3:[/b] Moved [font=Courier New]UnloadUnusedAssets[/font] skip to [font=Courier New]LoadingProcess.StartLoadingProcess[/font] (DLC2 A/B: normal transitions 9.91 s -> 6.59 s, save reload 11.24 s -> 7.85 s); added [font=Courier New]DebugReloadAreaKey[/font] and [font=Courier New]LegacySaveEnchantmentTolerance[/font].[/*]
+[*][b]0.5.2:[/b] Added [font=Courier New]SkipNoOpSaveUpgrades[/font] prefix on [font=Courier New]JsonUpgradeSystem.Upgrade[/font] for TabletopTweaks [font=Courier New]-117[/font] migration (102.83 s -> 5.09 s on affected pre-TTT save).[/*]
+[*][b]0.5.1:[/b] Fixed [font=Courier New]FastTextureWait[/font] window tracking via [font=Courier New]LoadingProcess.TickLoading[/font]; A/B showed 903-2,170 extra queue pumps yielded no measurable speedup.[/*]
+[/list][/spoiler]

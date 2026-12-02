@@ -54,6 +54,7 @@ namespace WrathDeferredNpcViews
         private static readonly FieldInfo sleepExtra = AccessTools.Field(typeof(SpawnerOptimizedUnit), "m_SleepWhenFarAway");
         private static readonly FieldInfo interactions = AccessTools.Field(typeof(UnitPartInteractions), "m_Interactions");
         private static bool enabled, session, barrier, createPatched, spawnPatched;
+        private static Type afterSceneIteratorType;
         private static int bypass, generation;
         private static double nextScan, nextLog, nextRetry;
         private static long deferred, warmed, failed, capacitySkips, createCalls, createTicks, spawnCalls, spawnTicks;
@@ -121,6 +122,8 @@ namespace WrathDeferredNpcViews
         private static void Install()
         {
             createPatched = spawnPatched = false;
+            afterSceneIteratorType = FindAfterSceneIteratorType() ??
+                throw new MissingMethodException("Kingmaker.Game+<AfterSceneLoaderFinishedArea>d__*");
             Patch(AccessTools.Method(typeof(UnitEntityData), "CreateView"), prefix: nameof(TimeStart), finalizer: nameof(CreateEnd), transpiler: nameof(CreateRewrite));
             Patch(AccessTools.Method(typeof(EntityCreationController), "SpawnUnit", new[] { typeof(BlueprintUnit), typeof(Vector3), typeof(Quaternion), typeof(SceneEntitiesState), typeof(string) }),
                 prefix: nameof(TimeStart), finalizer: nameof(SpawnEnd), transpiler: nameof(SpawnRewrite));
@@ -140,9 +143,24 @@ namespace WrathDeferredNpcViews
             Patch(AccessTools.Method(typeof(Player), "SetChapter"), prefix: nameof(ChapterChanging));
             Patch(AccessTools.Method(typeof(UnitCommand), "Init"), prefix: nameof(CommandNeeded));
             Patch(AccessTools.Method(typeof(UnitCommand), "Start"), prefix: nameof(CommandStarting));
-            Patch(AccessTools.Method(typeof(Game), "AfterSceneLoaderFinishedArea"), postfix: nameof(LoadingFinished));
+            Patch(AccessTools.Method(typeof(LoadingProcess), "StartLoadingProcess",
+                new[] { typeof(IEnumerator), typeof(Action), typeof(LoadingProcessTag), typeof(Func<IDisposable>) }), prefix: nameof(WrapLoadingProcess));
             Patch(AccessTools.Method(typeof(Game), "DisposeState"), prefix: nameof(ResetSession));
         }
+
+        internal static Type FindAfterSceneIteratorType()
+        {
+            foreach (Type nested in typeof(Game).GetNestedTypes(BindingFlags.Public | BindingFlags.NonPublic))
+            {
+                if (nested.Name.StartsWith("<AfterSceneLoaderFinishedArea>", StringComparison.Ordinal) &&
+                    typeof(IEnumerator).IsAssignableFrom(nested))
+                    return nested;
+            }
+            return null;
+        }
+
+        internal static bool IsAfterSceneLoaderProcess(Type type)
+            => type != null && (afterSceneIteratorType ?? FindAfterSceneIteratorType()) == type;
 
         internal static MethodInfo Request => AccessTools.Method(typeof(BundledResourceHandle<UnitEntityView>), "Request");
         public static IEnumerable<CodeInstruction> CreateRewrite(IEnumerable<CodeInstruction> input)
@@ -216,7 +234,7 @@ namespace WrathDeferredNpcViews
                 scope.Blueprint = __instance.Blueprint;
                 var optimization = __instance.GetComponent<SpawnerOptimizedUnit>();
                 scope.Eligible = CanDefer && Policy.Allowed(Area, scope.Blueprint?.AssetGuid.ToString(), settings.AllNonPartyNpcs) &&
-                    !scope.Blueprint.Faction.IsDirectlyControllable &&
+                    scope.Blueprint?.Faction != null && !scope.Blueprint.Faction.IsDirectlyControllable &&
                     (settings.AllNonPartyNpcs || (optimization != null && scope.Blueprint.Faction.Peaceful && (bool)sleepExtra.GetValue(optimization)));
             }
             catch (Exception ex) { Fault("spawner_guard", ex); }
@@ -325,7 +343,18 @@ namespace WrathDeferredNpcViews
             return success;
         }
 
-        public static void LoadingFinished(ref IEnumerator __result) => __result = FinishWithWarmup(__result, generation);
+        public static void WrapLoadingProcess(ref IEnumerator process)
+        {
+            if (!enabled || process == null) return;
+            if (!IsAfterSceneLoaderProcess(process.GetType())) return;
+            if (!session)
+            {
+                Log("after_scene_passthrough");
+                return;
+            }
+            Log("after_scene_wrapped");
+            process = FinishWithWarmup(process, generation);
+        }
         private static IEnumerator FinishWithWarmup(IEnumerator original, int startedGeneration)
         {
             // All party placement and camera setup have finished; warm nearby models under the loading screen.
@@ -398,6 +427,7 @@ namespace WrathDeferredNpcViews
         internal static bool Unload(UnityModManager.ModEntry e)
         {
             if (!Toggle(e, false)) return false;
+            afterSceneIteratorType = null;
             harmony.UnpatchAll(patchOwner); csv?.Dispose(); return true;
         }
         internal static void GUI(UnityModManager.ModEntry _)

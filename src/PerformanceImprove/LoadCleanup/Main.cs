@@ -18,7 +18,7 @@ namespace PerformanceImprove.LoadCleanup
     /// nothing new in between (2026-10-21 logs: 2.71-2.94 s per call).
     /// For a save load the first pass runs before SaveManager.LoadRoutine and the second after it;
     /// the first one only frees assets the second pass would free anyway, so it can be skipped on
-    /// machines with enough memory (default on, gated at 12 GB).
+    /// machines with enough memory (default off, gated at 12 GB).
     /// </summary>
     internal static class Main
     {
@@ -33,6 +33,7 @@ namespace PerformanceImprove.LoadCleanup
         private static UnityModManager.ModEntry entry;
         private static Harmony harmony;
         private static bool enabled;
+        private static volatile bool skipNormalSecond = true;
         private static volatile bool skipSaveLoadFirst;
         private static Type cleanupIteratorType;
         internal static long Skipped;
@@ -65,19 +66,21 @@ namespace PerformanceImprove.LoadCleanup
                 harmony = new Harmony(Owner);
                 harmony.Patch(loadArea,
                     prefix: new HarmonyMethod(typeof(Main), nameof(LoadAreaPrefix)) { priority = Priority.First },
-                    postfix: new HarmonyMethod(typeof(Main), nameof(LoadAreaPostfix)) { priority = Priority.Last });
-                harmony.Patch(unload,
-                    prefix: new HarmonyMethod(typeof(Main), nameof(UnloadPrefix)) { priority = Priority.First });
+                    finalizer: new HarmonyMethod(typeof(Main), nameof(LoadAreaFinalizer)) { priority = Priority.Last });
                 harmony.Patch(start,
                     prefix: new HarmonyMethod(typeof(Main), nameof(StartProcessPrefix)) { priority = Priority.First });
                 enabled = true;
+                TextureBurst.RuntimeOn = true;
+                SaveUpgrade.RuntimeOn = true;
+                LegacyEnchantmentTolerance.RuntimeOn = true;
                 if (!TextureBurst.Initialize(entry, TextureBurst.Enabled, TextureBurst.Burst))
                     entry?.Logger.Log("Texture wait burst could not be installed; cleanup skip keeps working.");
                 if (!SaveUpgrade.Initialize(entry, SaveUpgrade.Enabled))
                     entry?.Logger.Log("Save-upgrade fast path could not be installed; other features keep working.");
                 if (!LegacyEnchantmentTolerance.Initialize(entry, LegacyEnchantmentTolerance.Enabled))
                     entry?.Logger.Log("Legacy enchantment tolerance could not be installed; other features keep working.");
-                entry?.Logger.Log("Area-load cleanup skip enabled: redundant UnloadUnusedAssets passes are skipped (save-load first pass only on >= " + SaveLoadSkipMinimumMemoryMb + " MB).");
+                entry?.Logger.Log("Area-load cleanup skip controller installed (normal duplicate skip=" + skipNormalSecond
+                    + ", save-load first pass only on >= " + SaveLoadSkipMinimumMemoryMb + " MB).");
                 return true;
             }
             catch (Exception ex)
@@ -120,6 +123,11 @@ namespace PerformanceImprove.LoadCleanup
         internal static long SkippedUpgradeMegabytes => SaveUpgrade.SkippedChars / (1024 * 1024);
         internal static long SuppressedLegacyEnchantments => LegacyEnchantmentTolerance.Suppressed;
 
+        internal static void ConfigureNormalSkip(bool skipNormalDuplicate)
+        {
+            skipNormalSecond = skipNormalDuplicate;
+        }
+
         internal static bool Configure(bool skipFirstOnSaveLoad)
         {
             skipSaveLoadFirst = skipFirstOnSaveLoad;
@@ -155,27 +163,15 @@ namespace PerformanceImprove.LoadCleanup
             // runs between the two cleanup calls.
             SaveInfo saveInfo = __args != null && __args.Length > 4 ? __args[4] as SaveInfo : null;
             bool isNormal = saveInfo == null;
+            bool skipNormal = isNormal && skipNormalSecond;
             bool skipFirst = !isNormal && ShouldSkipSaveLoadCleanup(skipSaveLoadFirst, SystemInfo.systemMemorySize);
-            State.Begin(isNormal, skipFirst);
+            State.Begin(skipNormal, skipFirst);
         }
 
-        private static void LoadAreaPostfix()
+        // Void finalizer guarantees State resets even if Game.LoadArea throws.
+        private static void LoadAreaFinalizer()
         {
             State.End();
-        }
-
-        private static bool UnloadPrefix(ref IEnumerator<object> __result)
-        {
-            if (!enabled || !State.ShouldSkip()) return true;
-            if (State.SkippedIndex == 1) SkippedSaveLoad++; else Skipped++;
-            try
-            {
-                entry?.Logger.Log("Skipped a redundant UnloadUnusedAssets (" + (State.SkippedIndex == 1 ? "save-load first pass" : "normal transition second pass")
-                    + ", total " + (Skipped + SkippedSaveLoad) + ").");
-            }
-            catch { }
-            __result = Empty();
-            return false;
         }
 
         private static Type FindCleanupIteratorType()

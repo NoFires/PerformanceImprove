@@ -104,3 +104,9 @@
 读档切换的顺序是：`UnloadEntitiesCoroutine` → 清理 #1 → `SaveManager.LoadRoutine` → 清理 #2 → 区域加载。清理 #1 释放的是上一个场景遗留的资源；跳过它可以把约 2.85 s 挪到后面的清理 #2，但 #2 因此要做更多工作，净收益未经验证，内存峰值也会升高。
 
 因此该开关默认关闭，并且只对系统内存 ≥ 12000 MB 的机器生效；普通切换的第二次清理跳过不受影响。开启后如果加载后内存明显升高或出现资源缺失，请关闭并反馈日志。
+
+## 9. 0.5.3–0.5.4 实现变更与默认值更新
+
+- **清理跳过改在加载管理器生效（0.5.3–0.5.4）**：第 3 节所述的 `UnloadUnusedAssetsCoroutine` 工厂前缀在零售版中被内联进 `Game.LoadArea` 从未执行；0.5.3 起改为在 `LoadingProcess.StartLoadingProcess` 前缀按 `<UnloadUnusedAssetsCoroutine>d__*` 迭代器类型与 `State.ShouldSkip()` 计数跳过。0.5.4 移除冗余的 `UnloadPrefix` 防止非内联环境双计数，并把 `LoadAreaPostfix` 改为 void finalizer `LoadAreaFinalizer`。
+- **贴图队列加速改用 `LoadingProcess.TickLoading` 且默认关闭（0.5.1 / 0.5.4）**：第 7 节所述的工厂包装方案被运行时拒绝/内联；0.5.1 改在 `LoadingProcess.TickLoading` 读 `m_CurrentLoadingProcess` 判断 `<AwaitTextureCompression>d__*` 窗口。实测 0.5.1 A/B 无可测耗时收益，0.5.4 将 `FastTextureWait` 改为默认 `false`。
+- **与同槽子开关解耦（0.5.4）**：关闭 `SkipDuplicateLoadCleanup` 不再影响 `SkipNoOpSaveUpgrades`、`SkipFirstCleanupOnSaveLoad`、`FastTextureWait` 与 `LegacySaveEnchantmentTolerance`；五者任一开启即保持 `LoadCleanup` 宿主激活。

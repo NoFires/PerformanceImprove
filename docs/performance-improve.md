@@ -1,18 +1,17 @@
-# PerformanceImprove 0.5.3
+# PerformanceImprove 0.5.4
 
 Pathfinder: Wrath of the Righteous 的实验性 UMM + Harmony 优化 Mod。当前面向本机 2.7.0x 程序集（Assembly-CSharp SHA256 `2cb7160b7154d4ffacc77b9c51b1eb26199e1294300f04fdfc073367b2ef8953`），所有功能有独立开关，诊断日志默认开启。
 
 ## 功能与开关
 
 - **Level-up subscription cleanup**（默认开）：保存升级控制器遗失的订阅句柄，在原 Stop 回调完成且 `Stopped=true` 后释放；不强制 GC，保持原异常、重入与通知顺序。
-- **Drezen NPC models on demand**（默认开）：普通眷泽城延后远处非玩家 NPC 的完整模型，保留逻辑实体；45 米队伍半径 + 镜头预热的按需恢复，队伍/跨场景/宠物/过场/战斗等保护。独立剧情回城地图 `83a099db95e0e6e4485a20b10ce7c28d` 被排除；普通眷泽城区域 `2570015799edf594daf2f076f2f975d8` 生效。
+- **Drezen NPC models on demand**（默认开）：普通眷泽城延后远处非玩家 NPC 的完整模型，保留逻辑实体；45 米队伍半径 + 镜头预热的按需恢复，队伍/跨场景/宠物/过场/战斗等保护。独立剧情回城地图 `83a099db95e0e6e4485a20b10ce7c28d` 被排除；普通眷泽城区域 `2570015799edf594daf2f076f2f975d8` 生效。0.5.4 改为在 `LoadingProcess.StartLoadingProcess` 包装 `<AfterSceneLoaderFinishedArea>d__*` 迭代器，修复被 `LoadArea` 内联导致的加载屏预热回退。
 - **自动清理已成交的可堆叠卖出物品**（默认开）：只处理玩家已成交、已发钱的可堆叠卖出批次；保留独特/命名、任务、钥匙/文书、非堆叠和无法确认安全的物品。**清理后无法回购**，可按需关闭。
 - **普通区域切换跳过第二次 `UnloadUnusedAssets`**（默认开）：`Game.LoadArea` 在非读档切换里连续注册两次清理，第二次之前没有任何新资源加载，只跳过第二次；读档切换保持两次。
 - **读档跳过无效果的 TabletopTweaks -117 升级**（`SkipNoOpSaveUpgrades`，默认开，2026-10-30 新增）：当某文件的升级链只有 TabletopTweaks 的 `-117` 迁移、且文件文本完全不含 `TabletopTweaks` 时，直接返回原 JSON，省掉解析、遍历、重写和每文件一次的强制 GC。详见下节。
-- **加载时加速角色贴图图集队列**（`FastTextureWait`，默认开，实验）：等待窗口内每帧多推进几次 `CharacterAtlasService.Update`；请求顺序与结果不变，DXT 积压时 Update 自行提前返回。2026-10-30 游戏内 A/B 未测出收益，见下节，可按需关闭。
 - **会话诊断日志**（默认开）：`Logs/perf-<时间>.jsonl`，记录预览复制、升级/开卡刷新、加载阶段、内存采样与已装 Mod 清单。
 
-实验开关默认关：`SkipFirstCleanupOnSaveLoad`（读档跳过第一次清理，需 ≥12 GB 内存）、`SpellbookCopyFast`（预览复制跳过已学法术）。
+实验开关默认关：`FastTextureWait`（加载时多推进角色贴图图集队列；0.5.1 游戏内 A/B 未测出收益，0.5.4 改为默认关）、`SkipFirstCleanupOnSaveLoad`（读档跳过第一次清理，需 ≥12 GB 内存）、`LegacySaveEnchantmentTolerance`（旧档附魔上下文为空时跳过 `RunActionInContext`，0.5.4 改为默认关并补充首次/每50次日志）、`SpellbookCopyFast`（预览复制跳过已学法术）、`DebugReloadAreaKey`（`F11` 普通切换测试钩子）。
 
 ## 2026-10-30 读档优化：跳过无效的 TabletopTweaks 迁移
 
@@ -39,11 +38,13 @@ Pathfinder: Wrath of the Righteous 的实验性 UMM + Harmony 优化 Mod。当�
 
 ## 配置与日志
 
-统一配置 `Mods/PerformanceImprove/Settings.xml`：`LifecycleCleanup`、`DeferredNpcViews`、`MerchantSaleCleanup`、`Diagnostics`、`SkipDuplicateLoadCleanup`、`SkipFirstCleanupOnSaveLoad`、`SkipNoOpSaveUpgrades`、`FastTextureWait`、`TextureWaitBurst`、`DiagnosticsSampleSeconds`、`DiagnosticsMaxMegabytes`、`SpellbookCopyFast`、`Npc` 子设置。各功能日志在 `Logs/` 下，诊断日志 `perf-*.jsonl` 默认 32 MiB 上限。Harmony owner：`PerformanceImprove.Lifecycle`、`.NpcViews`、`.Merchant`、`.Diagnostics`、`.LoadCleanup`、`.LoadCleanup.SaveUpgrade`。
+统一配置 `Mods/PerformanceImprove/Settings.xml`：`LifecycleCleanup`、`DeferredNpcViews`、`MerchantSaleCleanup`、`Diagnostics`、`SkipDuplicateLoadCleanup`、`SkipFirstCleanupOnSaveLoad`、`SkipNoOpSaveUpgrades`、`DiagnosticsSampleSeconds`、`FastTextureWait`、`TextureWaitBurst`、`DiagnosticsMaxMegabytes`、`SpellbookCopyFast`、`DebugReloadAreaKey`、`LegacySaveEnchantmentTolerance`、`Npc` 子设置。各功能日志在 `Logs/` 下，诊断日志 `perf-*.jsonl` 默认 32 MiB 上限。
+
+Harmony owner：`PerformanceImprove.Lifecycle`、`.NpcViews`、`.Merchant`、`.Diagnostics`、`.LoadCleanup`、`.LoadCleanup.TextureBurst`、`.LoadCleanup.SaveUpgrade`、`.LoadCleanup.LegacyEnchantment`。
 
 ## 验证边界
 
-构建脚本对合并后的 DLL 运行 6 个套件：订阅清理 32、NPC 51、整合 22、商人 40、诊断 31、加载清理 97，共 **273 项**独立检查，含真实 Harmony、游戏 IL/签名、UniRx 路径、XML 配置、启停与卸载。没有执行真实 Unity 载入管线、全 Mod 组合、任务或剧情现场；游戏内收益只以本轮记录为准，不外推。
+构建脚本对合并后的 DLL 运行 6 个套件：订阅清理 32、NPC 57、整合 22、商人 40、诊断 35、加载清理 178，共 **364 项**独立检查，含真实 Harmony、游戏 IL/签名与 dnlib 元数据检查、UniRx 路径、XML 配置、启停与卸载。没有执行完整自动化游戏过图；游戏内仅启动与探针验证见下节，过图/读档/眷泽城收益仍以人工实测为准。
 
 ## 2026-10-31 清理跳过修复（0.5.3）
 
@@ -65,11 +66,27 @@ Pathfinder: Wrath of the Righteous 的实验性 UMM + Harmony 优化 Mod。当�
 
 内存：读档跳过第 1 次清理时进程 WS 峰值 3.90 GB，不跳过 3.87 GB（DLC2 小区域，差异在噪声内）；更大区域的峰值仍未知。因此 `SkipFirstCleanupOnSaveLoad` 保持**默认关**（实验项，32 GB 机器可手动开启，约省 3.4 s/读档）；`SkipDuplicateLoadCleanup` 保持默认开。
 
+## 2026-12-02 修复与整理（0.5.4）
+
+基于对代码、离线测试与 10-31 7 小时运行日志的复查，0.5.4 修复以下问题：
+
+1. **眷泽城加载屏预热回退**：`LoadCleanup` 对 `Game.LoadArea` 打补丁后，零售版会把尚未挂钩的 `Game.AfterSceneLoaderFinishedArea()` 工厂内联，使 0.5.0–0.5.3 开启 `SkipDuplicateLoadCleanup` 时 `WarmupSequence` 变为 0 次。0.5.4 改在 `LoadingProcess.StartLoadingProcess` 拦截 `<AfterSceneLoaderFinishedArea>d__*` 并做空引用防护；`EnterSpawner` 补充 `Faction != null` 防护。
+2. **加载子开关解耦**：`SkipDuplicateLoadCleanup` 与 `SkipNoOpSaveUpgrades`、`SkipFirstCleanupOnSaveLoad`、`FastTextureWait`、`LegacySaveEnchantmentTolerance` 现由 `Main.AnyLoadFeatureEnabled` 统一控制宿主槽位，关闭 `SkipDuplicateLoadCleanup` 不再连带使其他 4 项静默失效。
+3. **`LoadCleanup` 清理与异常重置**：移除旧工厂前缀 `UnloadPrefix`（避免非内联场景下双重计数误跳第一遍清理），并将 `LoadAreaPostfix` 改为 void finalizer `LoadAreaFinalizer`。
+4. **诊断探针与日志稳定性**：修正 `Kingmaker.EntitySystem.AreaPersistentState` 命名空间，移除 `AkAudioService` 每帧调用的 `SoundBanksManager.TryToUnloadBanks` 探针（7 小时日志曾触发 1,485,457 次 / 5,280.0 ms），缓存 `Area()` 反射句柄，仅在 `FindKnown` 非空时跳过重复学习，`LogSink` 写入失败重开改用 `FileMode.Append` 并对 `NaN`/`Infinity` 输出 `null`，`BoundedCsv` 建表后立即 `Flush()`。
+5. **默认值与可见日志**：`FastTextureWait` 与 `LegacySaveEnchantmentTolerance` 改为默认 `false`；后者命中时首条及每 50 次记日志。
+
+游戏内验证（两轮真实 49 Mod 启动，见 [runtime-verify-20261202.md](runtime-verify-20261202.md)）：
+- 两次独立启动均正常到达 `MainMenu.Start()`，Mod 加载时间 0.67–0.73 s、无异常；
+- `perf-*.jsonl` 中 `probes` 缺失为 **0**，不再记录 `TryToUnloadBanks`，`merchant-*.csv` / `npc-*.csv` 首行表头已落盘（48 B / 180 B）；
+- 第二轮在 `SkipDuplicateLoadCleanup=false` 下确认 `Save-upgrade fast path installed` 独立生效。
+- 因当前命令环境位于隔离桌面（`exebox`），无法驱动 Steam 重启到主桌面的游戏窗口，0.5.4 的实际读档、`F11` 切换与眷泽城进入尚未在本轮实机点击验证。
+
 ## 安装与回退
 
 退出游戏，把 `PerformanceImprove/` 整个文件夹放进 `Mods/`（覆盖旧版），保留 `Settings.xml` 与 `Logs/`。回退时换回旧文件夹并删除新增配置键即可。安装记录与回退路径在 `analysis/installations/`。
 
 ## 下一步
 
-- 读档剩余成本：本次同一存档 `LoadAreaCoroutine` 10–18 s、两次 `UnloadUnusedAssets` 各约 2.4–3.2 s、贴图等待约 5 s，主因已从 LoadRoutine 转到场景与清理。
-- 主菜单启动约 63 s，其中 Mods 约 50 s（78%）；最重的是 ToggleableThrowingWeapons 10.2 s、CustomNpcPortraits 4.4 s、TabletopTweaks-Base 3.9 s。先精简 Mod，再考虑对个别 Mod 的 Load 做定点优化；不要延迟 Mod 初始化（蓝图补丁必须先于蓝图加载）。
+- 手工启动游戏后载入眷泽城或开启 `DebugReloadAreaKey` 按 `F11`，查看最新 `npc-*.csv` 中是否出现 `after_scene_wrapped` / `after_scene_passthrough`，确认 0.5.4 预热恢复。
+- 读档剩余成本：此前 DLC2 与主战役日志显示瓶颈在 `LoadAreaCoroutine` 与冷启动 `MatchTimeOfDay`；主菜单启动约 57–63 s，其中 Mods 约 41–50 s（以精简 Mod 为主，不要延迟蓝图补丁初始化）。

@@ -34,6 +34,7 @@ namespace WrathPerformanceLab
             this.maxBytes = maxBytes;
             writer = new StreamWriter(path, false, new UTF8Encoding(false));
             Row(header);
+            Flush();
         }
 
         internal static string Escape(object value)

@@ -172,6 +172,32 @@ internal static class Program
         Check(original.SelectMany(c => c.blocks).Count() == rewritten.SelectMany(c => c.blocks).Count(), "actual game EH metadata preserved");
         Check(AccessTools.Field(unit, "<HasDummyView>k__BackingField")?.FieldType == typeof(bool), "dummy flag exact field available");
         Check(AccessTools.Method(typeof(Kingmaker.Game), "AfterSceneLoaderFinishedArea")?.ReturnType == typeof(System.Collections.IEnumerator), "loading warmup hook exact return type");
+        var afterSceneType = WrathDeferredNpcViews.Main.FindAfterSceneIteratorType();
+        Check(afterSceneType != null && afterSceneType.Name.StartsWith("<AfterSceneLoaderFinishedArea>", StringComparison.Ordinal) &&
+            typeof(IEnumerator).IsAssignableFrom(afterSceneType), "AfterSceneLoaderFinishedArea iterator type discoverable");
+        Check(WrathDeferredNpcViews.Main.IsAfterSceneLoaderProcess(afterSceneType) &&
+            !WrathDeferredNpcViews.Main.IsAfterSceneLoaderProcess(typeof(string)) &&
+            !WrathDeferredNpcViews.Main.IsAfterSceneLoaderProcess(typeof(WarmupSequence)) &&
+            !WrathDeferredNpcViews.Main.IsAfterSceneLoaderProcess(null), "IsAfterSceneLoaderProcess matches only the exact iterator type");
+        var startLoading = AccessTools.Method(typeof(Kingmaker.EntitySystem.Persistence.LoadingProcess), "StartLoadingProcess",
+            new[] { typeof(IEnumerator), typeof(Action), typeof(Kingmaker.EntitySystem.Persistence.LoadingProcessTag), typeof(Func<IDisposable>) });
+        Check(startLoading != null && startLoading.GetParameters().Length == 4 &&
+            startLoading.GetParameters()[0].Name == "process" && startLoading.GetParameters()[0].ParameterType == typeof(IEnumerator),
+            "LoadingProcess.StartLoadingProcess exposes IEnumerator process first");
+        var wrapMethod = AccessTools.Method(typeof(WrathDeferredNpcViews.Main), "WrapLoadingProcess");
+        Check(wrapMethod != null && wrapMethod.GetParameters().Length == 1 &&
+            wrapMethod.GetParameters()[0].Name == "process" && wrapMethod.GetParameters()[0].ParameterType == typeof(IEnumerator).MakeByRefType(),
+            "WrapLoadingProcess takes ref IEnumerator process");
+        var warmupHarmony = new Harmony("WrathDeferredNpcViews.Checks.WarmupHook");
+        try
+        {
+            warmupHarmony.Patch(startLoading, prefix: new HarmonyMethod(wrapMethod));
+            var startPatchInfo = Harmony.GetPatchInfo(startLoading);
+            Check(startPatchInfo != null && startPatchInfo.Prefixes.Any(p => p.owner == warmupHarmony.Id), "WrapLoadingProcess attaches cleanly to StartLoadingProcess");
+        }
+        finally { warmupHarmony.UnpatchAll(warmupHarmony.Id); }
+        var clearedInfo = Harmony.GetPatchInfo(startLoading);
+        Check(clearedInfo == null || !clearedInfo.Prefixes.Any(p => p.owner == warmupHarmony.Id), "unpatch cleans WrapLoadingProcess hook");
         Check(AccessTools.Method(typeof(Kingmaker.ElementsSystem.Evaluator<Kingmaker.EntitySystem.Entities.UnitEntityData>), "TryGetValue") != null, "TryGetValue escape hook available");
         Check(AccessTools.Method(typeof(Kingmaker.AreaLogic.Cutscenes.CutscenePlayerData), "Start") != null &&
             AccessTools.Method(typeof(Kingmaker.Controllers.Dialog.DialogController), "StartDialog") != null, "cutscene and dialog barrier hooks available");

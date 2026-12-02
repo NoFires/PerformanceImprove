@@ -151,10 +151,11 @@ internal static class Program
             Check(loadPrefix != null && loadPrefix.GetParameters().Length == 1 &&
                 loadPrefix.GetParameters()[0].Name == "__args" && loadPrefix.GetParameters()[0].ParameterType == typeof(object[]),
                 "LoadArea prefix exposes Harmony object[] __args");
-            var unloadPrefix = patchType.GetMethod("UnloadPrefix", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
-            Check(unloadPrefix != null && unloadPrefix.GetParameters().Length == 1 &&
-                unloadPrefix.GetParameters()[0].Name == "__result" && unloadPrefix.GetParameters()[0].ParameterType.IsByRef,
-                "UnloadUnusedAssets prefix exposes ref __result");
+            var loadFinalizer = patchType.GetMethod("LoadAreaFinalizer", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+            Check(loadFinalizer != null && loadFinalizer.ReturnType == typeof(void) && loadFinalizer.GetParameters().Length == 0,
+                "LoadArea finalizer is a void parameterless reset hook");
+            Check(patchType.GetMethod("UnloadPrefix", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic) == null,
+                "legacy inlined factory prefix UnloadPrefix removed");
 
             // 7. Texture-wait burst: exact coroutine layout, pure gating, and configuration.
             using (var module = ModuleDefMD.Load(gamePath))
@@ -198,13 +199,40 @@ internal static class Program
             Check(!BurstPolicy.ShouldPump(true, false, true, false), "feature toggle off stops pumping");
             Check(!BurstPolicy.ShouldPump(true, true, false, false), "pump does not run outside AwaitTextureCompression");
             Check(!BurstPolicy.ShouldPump(true, true, true, true), "re-entrant Update is not pumped again");
-            Check(new Configuration().FastTextureWait, "texture burst defaults to enabled");
+            Check(!new Configuration().FastTextureWait, "texture burst defaults to disabled");
             Check(new Configuration().TextureWaitBurst == 4, "texture burst defaults to four updates per frame");
-            var burstConfig = new Configuration { FastTextureWait = false, TextureWaitBurst = 6 };
+            var burstConfig = new Configuration { FastTextureWait = true, TextureWaitBurst = 6 };
             using (var writer = new StringWriter()) { serializer.Serialize(writer, burstConfig); xml = writer.ToString(); }
             Configuration burstRestored;
             using (var reader = new StringReader(xml)) burstRestored = (Configuration)serializer.Deserialize(reader);
-            Check(!burstRestored.FastTextureWait && burstRestored.TextureWaitBurst == 6, "texture burst settings round-trip independently");
+            Check(burstRestored.FastTextureWait && burstRestored.TextureWaitBurst == 6, "texture burst settings round-trip independently");
+
+            // Decoupled load-slot activation and LegacySaveEnchantmentTolerance defaults.
+            var emptyLoadConfig = new Configuration
+            {
+                SkipDuplicateLoadCleanup = false,
+                SkipFirstCleanupOnSaveLoad = false,
+                FastTextureWait = false,
+                SkipNoOpSaveUpgrades = false,
+                LegacySaveEnchantmentTolerance = false
+            };
+            Check(!PerformanceImprove.Main.AnyLoadFeatureEnabled(null) && !PerformanceImprove.Main.AnyLoadFeatureEnabled(emptyLoadConfig),
+                "AnyLoadFeatureEnabled is false when all five load sub-features are off");
+            Check(PerformanceImprove.Main.AnyLoadFeatureEnabled(new Configuration { SkipDuplicateLoadCleanup = false, SkipNoOpSaveUpgrades = true }),
+                "SkipNoOpSaveUpgrades keeps LoadCleanup active even when SkipDuplicateLoadCleanup is off");
+            Check(PerformanceImprove.Main.AnyLoadFeatureEnabled(new Configuration { SkipDuplicateLoadCleanup = false, SkipFirstCleanupOnSaveLoad = true }),
+                "SkipFirstCleanupOnSaveLoad keeps LoadCleanup active independently");
+            Check(PerformanceImprove.Main.AnyLoadFeatureEnabled(new Configuration { SkipDuplicateLoadCleanup = false, FastTextureWait = true }),
+                "FastTextureWait keeps LoadCleanup active independently");
+            Check(PerformanceImprove.Main.AnyLoadFeatureEnabled(new Configuration { SkipDuplicateLoadCleanup = false, LegacySaveEnchantmentTolerance = true }),
+                "LegacySaveEnchantmentTolerance keeps LoadCleanup active independently");
+
+            Check(!new Configuration().LegacySaveEnchantmentTolerance, "legacy enchantment tolerance defaults to disabled");
+            var legacyConfig = new Configuration { LegacySaveEnchantmentTolerance = true };
+            using (var writer = new StringWriter()) { serializer.Serialize(writer, legacyConfig); xml = writer.ToString(); }
+            Configuration legacyRestored;
+            using (var reader = new StringReader(xml)) legacyRestored = (Configuration)serializer.Deserialize(reader);
+            Check(legacyRestored.LegacySaveEnchantmentTolerance, "legacy enchantment tolerance switch round-trips independently");
 
             // 2026-10-30 in-game run: a postfix on the factory never changed the returned enumerator
             // (the stage stayed <AwaitTextureCompression>d__267 and the pumped counter stayed 0), and the
@@ -284,12 +312,84 @@ internal static class Program
                 var startInfo = HarmonyLib.Harmony.GetPatchInfo(start);
                 Check(startInfo != null && startInfo.Prefixes.Any(p => p.owner == "PerformanceImprove.LoadCleanup"),
                     "the skip prefix is attached to StartLoadingProcess");
+                var unloadMethod = HarmonyLib.AccessTools.Method(typeof(Kingmaker.Game), "UnloadUnusedAssetsCoroutine", Type.EmptyTypes);
+                var unloadInfo = HarmonyLib.Harmony.GetPatchInfo(unloadMethod);
+                Check(unloadInfo == null || !unloadInfo.Prefixes.Any(p => p.owner == "PerformanceImprove.LoadCleanup"),
+                    "UnloadUnusedAssetsCoroutine factory is no longer double-patched");
+                var loadAreaMethod = HarmonyLib.AccessTools.Method(typeof(Kingmaker.Game), "LoadArea",
+                    new[] { typeof(Kingmaker.Blueprints.Area.BlueprintArea), typeof(Kingmaker.Blueprints.Area.BlueprintAreaEnterPoint),
+                        typeof(Kingmaker.EntitySystem.Persistence.AutoSaveMode), typeof(bool), typeof(Kingmaker.EntitySystem.Persistence.SaveInfo), typeof(Action) });
+                var loadAreaInfo = HarmonyLib.Harmony.GetPatchInfo(loadAreaMethod);
+                Check(loadAreaInfo != null && loadAreaInfo.Finalizers.Any(p => p.owner == "PerformanceImprove.LoadCleanup"),
+                    "Game.LoadArea uses a finalizer to always reset tracking state");
                 var prefix = typeof(PerformanceImprove.LoadCleanup.Main)
                     .GetMethod("StartProcessPrefix", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
                 Check(prefix != null && prefix.GetParameters().Length == 1 && prefix.GetParameters()[0].ParameterType.IsByRef,
                     "StartProcessPrefix replaces the process enum by reference");
+                PerformanceImprove.LoadCleanup.Main.ConfigureNormalSkip(false);
+                try
+                {
+                    loadPrefix.Invoke(null, new object[] { new object[] { null, null, Kingmaker.EntitySystem.Persistence.AutoSaveMode.None, false, null, null } });
+                    Check(!State.ShouldSkip() && !State.ShouldSkip(), "ConfigureNormalSkip(false) prevents skipping normal transitions");
+                }
+                finally
+                {
+                    State.End();
+                    PerformanceImprove.LoadCleanup.Main.ConfigureNormalSkip(true);
+                }
             }
             finally { PerformanceImprove.LoadCleanup.Main.Unload(); }
+
+            // 10. Legacy enchantment tolerance: dnlib layout, gating, and Harmony attach/unload.
+            using (var module = ModuleDefMD.Load(gamePath))
+            {
+                TypeDef ench = module.Find("Kingmaker.Blueprints.Items.Ecnchantments.ItemEnchantment", false);
+                Check(ench != null, "ItemEnchantment type is present");
+                Check(ench != null && ench.Fields.Any(f => f.Name.String == "m_CurrentContext"), "ItemEnchantment exposes m_CurrentContext");
+                MethodDef runCtx = ench?.Methods.FirstOrDefault(m => m.Name.String.EndsWith(".RunActionInContext", StringComparison.Ordinal));
+                Check(runCtx != null && runCtx.ReturnType.TypeName == "Void", "ItemEnchantment explicit IFactContextOwner.RunActionInContext exists");
+
+                // 11. ProbeHost.StandardProbes metadata validation against Assembly-CSharp.dll.
+                bool hasTryUnload = false;
+                foreach (var spec in PerformanceImprove.Diagnostics.ProbeHost.StandardProbes)
+                {
+                    if (spec.Methods.Contains("TryToUnloadBanks")) hasTryUnload = true;
+                    TypeDef probed = module.Find(spec.TypeName, false);
+                    Check(probed != null, "Probe target type exists: " + spec.TypeName);
+                    foreach (string methodName in spec.Methods)
+                    {
+                        bool found = methodName == ".ctor"
+                            ? probed.Methods.Any(m => m.IsInstanceConstructor)
+                            : probed.Methods.Any(m => m.Name.String == methodName && !m.HasGenericParameters && m.HasBody);
+                        Check(found, "Probe target method exists: " + spec.TypeName + "." + methodName);
+                    }
+                }
+                Check(!hasTryUnload, "per-frame SoundBanksManager.TryToUnloadBanks probe is excluded");
+            }
+
+            Check(LegacyEnchantmentTolerance.ShouldSuppress(true, true, null), "null enchantment context is suppressed when active");
+            Check(!LegacyEnchantmentTolerance.ShouldSuppress(true, true, new object()), "active enchantment context runs normally");
+            Check(!LegacyEnchantmentTolerance.ShouldSuppress(false, true, null), "disabled legacy tolerance never suppresses");
+            Check(!LegacyEnchantmentTolerance.ShouldSuppress(true, false, null), "master toggle off never suppresses");
+            bool legacyInstalled = LegacyEnchantmentTolerance.Initialize(null, true);
+            Check(legacyInstalled, "legacy enchantment tolerance installs offline");
+            try
+            {
+                Check(LegacyEnchantmentTolerance.HasPatch && LegacyEnchantmentTolerance.TargetMethod != null,
+                    "legacy enchantment patch attaches to RunActionInContext");
+                LegacyEnchantmentTolerance.Configure(false);
+                Check(!LegacyEnchantmentTolerance.Enabled, "legacy tolerance switch turns off");
+                LegacyEnchantmentTolerance.Configure(true);
+                Check(LegacyEnchantmentTolerance.Enabled, "legacy tolerance switch turns back on");
+                PerformanceImprove.LoadCleanup.Main.Toggle(false);
+                Check(!LegacyEnchantmentTolerance.RuntimeOn, "master switch pauses legacy tolerance at runtime");
+                PerformanceImprove.LoadCleanup.Main.Toggle(true);
+                Check(LegacyEnchantmentTolerance.RuntimeOn, "master switch resumes legacy tolerance at runtime");
+            }
+            finally { LegacyEnchantmentTolerance.Unload(); }
+            Check(!LegacyEnchantmentTolerance.HasPatch, "unload removes legacy enchantment patch");
+            LegacyEnchantmentTolerance.Configure(false);
+
             Console.WriteLine(checks + " checks passed");
             return 0;
         }

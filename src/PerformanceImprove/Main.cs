@@ -23,7 +23,7 @@ namespace PerformanceImprove
         // Skip the TabletopTweaks -117 JSON migration when the file has no TabletopTweaks type names.
         public bool SkipNoOpSaveUpgrades = true;
         public int DiagnosticsSampleSeconds = 15;
-        public bool FastTextureWait = true;
+        public bool FastTextureWait = false;
         public int TextureWaitBurst = 4;
         public int DiagnosticsMaxMegabytes = 32;
         // Experiment: skip re-adding spells the preview unit already knows. Off until A/B proves it.
@@ -31,7 +31,7 @@ namespace PerformanceImprove
         // Test hook: F11 reloads the current area as a normal transition (saveInfo null) for A/B.
         public bool DebugReloadAreaKey = false;
         // Old saves: skip inactive-enchantment dispose actions instead of aborting the load.
-        public bool LegacySaveEnchantmentTolerance = true;
+        public bool LegacySaveEnchantmentTolerance = false;
         public WrathDeferredNpcViews.Settings Npc = new WrathDeferredNpcViews.Settings();
         public override void Save(UnityModManager.ModEntry entry) => Save(this, entry);
     }
@@ -45,6 +45,10 @@ namespace PerformanceImprove
         private static FeatureGroup features;
         private static Diagnostics.ProbeHost diagnostics;
 
+        internal static bool AnyLoadFeatureEnabled(Configuration config) =>
+            config != null && (config.SkipDuplicateLoadCleanup || config.SkipFirstCleanupOnSaveLoad ||
+                config.FastTextureWait || config.SkipNoOpSaveUpgrades || config.LegacySaveEnchantmentTolerance);
+
         public static bool Load(UnityModManager.ModEntry modEntry)
         {
             entry = modEntry;
@@ -55,6 +59,7 @@ namespace PerformanceImprove
                         throw new InvalidOperationException("Legacy Mod conflict: " + legacy + ". Remove the old installation and restart the game.");
                 configuration = UnityModManager.ModSettings.Load<Configuration>(entry);
                 configuration.Npc = configuration.Npc ?? new WrathDeferredNpcViews.Settings();
+                LoadFeature.ConfigureNormalSkip(configuration.SkipDuplicateLoadCleanup);
                 LoadFeature.Configure(configuration.SkipFirstCleanupOnSaveLoad);
                 LoadFeature.ConfigureTexture(configuration.FastTextureWait, configuration.TextureWaitBurst);
                 LoadFeature.ConfigureSaveUpgrade(configuration.SkipNoOpSaveUpgrades);
@@ -70,7 +75,7 @@ namespace PerformanceImprove
                     new FeatureSlot(() => diagnostics.Install(), value => diagnostics.SetEnabled(value),
                         () => { diagnostics.Unload(); return true; }, delta => diagnostics.Tick(delta)),
                     new FeatureSlot(() => LoadFeature.Initialize(entry), LoadFeature.Toggle, LoadFeature.Unload, _ => { }));
-                if (!features.Enable(configuration.LifecycleCleanup, configuration.DeferredNpcViews, configuration.MerchantSaleCleanup, configuration.Diagnostics, configuration.SkipDuplicateLoadCleanup))
+                if (!features.Enable(configuration.LifecycleCleanup, configuration.DeferredNpcViews, configuration.MerchantSaleCleanup, configuration.Diagnostics, AnyLoadFeatureEnabled(configuration)))
                     throw new InvalidOperationException("No selected performance feature could initialize");
                 entry.OnToggle = Toggle;
                 entry.OnUnload = _ => features.Unload();
@@ -83,7 +88,7 @@ namespace PerformanceImprove
                 entry.OnGUI = GUI;
                 entry.OnSaveGUI = e => configuration.Save(e);
                 ReportErrors();
-                entry.Logger.Log("PerformanceImprove 0.5.3: lifecycle cleanup, deferred NPC views, stackable player sale cleanup, area-load cleanup skip, save-upgrade fast path, session diagnostics.");
+                entry.Logger.Log("PerformanceImprove 0.5.4: lifecycle cleanup, deferred NPC views, stackable player sale cleanup, area-load cleanup skip, save-upgrade fast path, session diagnostics.");
                 return true;
             }
             catch (Exception ex)
@@ -113,9 +118,11 @@ namespace PerformanceImprove
 
         private static bool Toggle(UnityModManager.ModEntry _, bool value)
         {
-            bool result = value ? features.Enable(configuration.LifecycleCleanup, configuration.DeferredNpcViews, configuration.MerchantSaleCleanup, configuration.Diagnostics, configuration.SkipDuplicateLoadCleanup) : features.Disable();
+            bool result = value ? features.Enable(configuration.LifecycleCleanup, configuration.DeferredNpcViews, configuration.MerchantSaleCleanup, configuration.Diagnostics, AnyLoadFeatureEnabled(configuration)) : features.Disable();
             ReportErrors(); return result;
         }
+
+        private static bool SyncLoadSlot() => !features.Enabled || features.LoadCleanup.Set(AnyLoadFeatureEnabled(configuration));
         private static void ReportErrors()
         {
             if (features?.Lifecycle.Error != null) entry.Logger.Log("Lifecycle: " + features.Lifecycle.Error);
@@ -128,23 +135,53 @@ namespace PerformanceImprove
         }
         private static void GUI(UnityModManager.ModEntry _)
         {
-            GUILayout.Label("PerformanceImprove 0.5.3 — experimental; restart for a clean comparison.");
+            GUILayout.Label("PerformanceImprove 0.5.4 — experimental; restart for a clean comparison.");
             bool lifecycle = GUILayout.Toggle(configuration.LifecycleCleanup, "Level-up subscription cleanup");
             if (lifecycle != configuration.LifecycleCleanup && (!features.Enabled || features.Lifecycle.Set(lifecycle))) configuration.LifecycleCleanup = lifecycle;
             bool npc = GUILayout.Toggle(configuration.DeferredNpcViews, "Drezen NPC models on demand");
             if (npc != configuration.DeferredNpcViews && (!features.Enabled || features.Npc.Set(npc))) configuration.DeferredNpcViews = npc;
             bool skipLoad = GUILayout.Toggle(configuration.SkipDuplicateLoadCleanup, "跳过区域加载中重复的 UnloadUnusedAssets");
-            if (skipLoad != configuration.SkipDuplicateLoadCleanup && (!features.Enabled || features.LoadCleanup.Set(skipLoad))) configuration.SkipDuplicateLoadCleanup = skipLoad;
-            bool fastTexture = GUILayout.Toggle(configuration.FastTextureWait, "加载时加速角色贴图图集队列（不改变结果，只是每帧多推进几次）");
-            if (fastTexture != configuration.FastTextureWait) { configuration.FastTextureWait = fastTexture; LoadFeature.ConfigureTexture(fastTexture, configuration.TextureWaitBurst); }
+            if (skipLoad != configuration.SkipDuplicateLoadCleanup)
+            {
+                bool previous = configuration.SkipDuplicateLoadCleanup;
+                configuration.SkipDuplicateLoadCleanup = skipLoad;
+                LoadFeature.ConfigureNormalSkip(skipLoad);
+                if (!SyncLoadSlot()) { configuration.SkipDuplicateLoadCleanup = previous; LoadFeature.ConfigureNormalSkip(previous); }
+            }
+            bool fastTexture = GUILayout.Toggle(configuration.FastTextureWait, "实验：加载时加速角色贴图图集队列（A/B 无收益，默认关）");
+            if (fastTexture != configuration.FastTextureWait)
+            {
+                bool previous = configuration.FastTextureWait;
+                configuration.FastTextureWait = fastTexture;
+                LoadFeature.ConfigureTexture(fastTexture, configuration.TextureWaitBurst);
+                if (!SyncLoadSlot()) { configuration.FastTextureWait = previous; LoadFeature.ConfigureTexture(previous, configuration.TextureWaitBurst); }
+            }
             bool skipSave = GUILayout.Toggle(configuration.SkipFirstCleanupOnSaveLoad, "实验：读档时跳过第一次清理（需 ≥12 GB 内存，默认关）");
-            if (skipSave != configuration.SkipFirstCleanupOnSaveLoad) { configuration.SkipFirstCleanupOnSaveLoad = skipSave; LoadFeature.Configure(skipSave); }
+            if (skipSave != configuration.SkipFirstCleanupOnSaveLoad)
+            {
+                bool previous = configuration.SkipFirstCleanupOnSaveLoad;
+                configuration.SkipFirstCleanupOnSaveLoad = skipSave;
+                LoadFeature.Configure(skipSave);
+                if (!SyncLoadSlot()) { configuration.SkipFirstCleanupOnSaveLoad = previous; LoadFeature.Configure(previous); }
+            }
             bool skipUpgrade = GUILayout.Toggle(configuration.SkipNoOpSaveUpgrades, "读档时跳过无效果的 TabletopTweaks 存档升级（内容不含该类型名时）");
-            if (skipUpgrade != configuration.SkipNoOpSaveUpgrades) { configuration.SkipNoOpSaveUpgrades = skipUpgrade; LoadFeature.ConfigureSaveUpgrade(skipUpgrade); }
+            if (skipUpgrade != configuration.SkipNoOpSaveUpgrades)
+            {
+                bool previous = configuration.SkipNoOpSaveUpgrades;
+                configuration.SkipNoOpSaveUpgrades = skipUpgrade;
+                LoadFeature.ConfigureSaveUpgrade(skipUpgrade);
+                if (!SyncLoadSlot()) { configuration.SkipNoOpSaveUpgrades = previous; LoadFeature.ConfigureSaveUpgrade(previous); }
+            }
             bool debugReload = GUILayout.Toggle(configuration.DebugReloadAreaKey, "测试：F11 把当前区域当普通切换重新加载（不存档，用于 A/B）");
             if (debugReload != configuration.DebugReloadAreaKey) configuration.DebugReloadAreaKey = debugReload;
-            bool legacyTolerance = GUILayout.Toggle(configuration.LegacySaveEnchantmentTolerance, "旧存档容错：附魔上下文为空时跳过其 Dispose 动作，避免读档中断");
-            if (legacyTolerance != configuration.LegacySaveEnchantmentTolerance) { configuration.LegacySaveEnchantmentTolerance = legacyTolerance; LoadFeature.ConfigureLegacyTolerance(legacyTolerance); }
+            bool legacyTolerance = GUILayout.Toggle(configuration.LegacySaveEnchantmentTolerance, "实验：旧存档附魔容错（上下文为空时跳过 Dispose，默认关）");
+            if (legacyTolerance != configuration.LegacySaveEnchantmentTolerance)
+            {
+                bool previous = configuration.LegacySaveEnchantmentTolerance;
+                configuration.LegacySaveEnchantmentTolerance = legacyTolerance;
+                LoadFeature.ConfigureLegacyTolerance(legacyTolerance);
+                if (!SyncLoadSlot()) { configuration.LegacySaveEnchantmentTolerance = previous; LoadFeature.ConfigureLegacyTolerance(previous); }
+            }
             GUILayout.Label("普通切换跳第二次清理；贴图加速只在加载等待期间生效。");
             GUILayout.Label($"已跳过清理：普通 {LoadFeature.Skipped} 次 / 读档 {LoadFeature.SkippedSaveLoad} 次；贴图队列额外推进 {LoadFeature.PumpedTextures} 次；跳过无效存档升级 {LoadFeature.SkippedUpgradeFiles} 个文件 / {LoadFeature.SkippedUpgradeMegabytes} MB；旧存档附魔容错 {LoadFeature.SuppressedLegacyEnchantments} 次");
             bool merchant = GUILayout.Toggle(configuration.MerchantSaleCleanup, "自动清理已成交的可堆叠卖出物品（保留独特装备和任务道具）");
@@ -155,7 +192,7 @@ namespace PerformanceImprove
             if (diagnosticsOn != configuration.Diagnostics && (!features.Enabled || features.Diagnostics.Set(diagnosticsOn))) configuration.Diagnostics = diagnosticsOn;
             bool fast = GUILayout.Toggle(configuration.SpellbookCopyFast, "实验：复制法术书时跳过已学法术（默认关，用于 A/B）");
             if (fast != configuration.SpellbookCopyFast) { configuration.SpellbookCopyFast = fast; if (diagnostics != null) diagnostics.SkipKnownReadd = fast; }
-            GUILayout.Label($"Active: lifecycle={features.Lifecycle.Active}, NPC={features.Npc.Active}, load={features.LoadCleanup.Active}, saveUpgrade={PerformanceImprove.LoadCleanup.SaveUpgrade.Enabled && features.LoadCleanup.Active}, diagnostics={features.Diagnostics.Active}");
+            GUILayout.Label($"Active: lifecycle={features.Lifecycle.Active}, NPC={features.Npc.Active}, load={features.LoadCleanup.Active}, skipCleanup={configuration.SkipDuplicateLoadCleanup && features.LoadCleanup.Active}, saveUpgrade={PerformanceImprove.LoadCleanup.SaveUpgrade.Enabled && features.LoadCleanup.Active}, diagnostics={features.Diagnostics.Active}");
             if (diagnostics != null && diagnostics.LogPath != null)
                 GUILayout.Label("日志：" + diagnostics.LogPath + (diagnostics.LimitReached ? "（已达上限）" : ""));
             if (features.Lifecycle.Error != null) GUILayout.Label("Lifecycle: " + features.Lifecycle.Error);

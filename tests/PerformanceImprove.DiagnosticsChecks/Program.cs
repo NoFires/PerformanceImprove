@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Reflection;
 using PerformanceImprove.Diagnostics;
 
 internal static class Program
@@ -119,6 +120,25 @@ internal static class Program
             Check(many.Records == 500 && !many.LimitReached, "normal volume stays under the cap");
             many.Dispose();
             Check(ReadLines(Path.Combine(dir, "many.jsonl")).Length == 500, "every record reaches disk");
+
+            string nonFinite = LogSink.Format(double.NaN, "memory", "a", double.PositiveInfinity, "b", double.NegativeInfinity, "c", float.NaN);
+            Check(nonFinite.StartsWith("{\"t\":0,\"k\":\"memory\",") && nonFinite.Contains("\"a\":null") &&
+                nonFinite.Contains("\"b\":null") && nonFinite.Contains("\"c\":null"), "NaN and Infinity render as valid JSON numbers/null");
+
+            string reopenPath = Path.Combine(dir, "reopen.jsonl");
+            var writerField = typeof(LogSink).GetField("writer", BindingFlags.Instance | BindingFlags.NonPublic);
+            Check(writerField != null, "LogSink private writer field available for reopen check");
+            using (var sink = new LogSink(reopenPath, 64 * 1024))
+            {
+                sink.Write(0, "session", "step", 1);
+                sink.Write(1, "memory", "step", 2);
+                ((StreamWriter)writerField.GetValue(sink)).Dispose();
+                sink.Write(2, "loading", "step", 3);
+                Check(sink.Records == 3 && !sink.LimitReached, "reopened sink recovers and counts third record");
+            }
+            string[] reopenedLines = ReadLines(reopenPath);
+            Check(reopenedLines.Length == 3 && reopenedLines[0].Contains("\"step\":1") && reopenedLines[2].Contains("\"step\":3"),
+                "reopen on write failure appends without truncating prior lines");
 
             Console.WriteLine("ALL " + checks + " CHECKS PASSED");
             return 0;

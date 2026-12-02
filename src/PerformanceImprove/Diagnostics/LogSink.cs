@@ -31,12 +31,12 @@ namespace PerformanceImprove.Diagnostics
             this.maxBytes = Math.Max(1024, maxBytes);
             string directory = System.IO.Path.GetDirectoryName(path);
             if (!string.IsNullOrEmpty(directory)) Directory.CreateDirectory(directory);
-            writer = Open(path);
+            writer = Open(path, false);
         }
 
-        private static StreamWriter Open(string path)
+        private static StreamWriter Open(string path, bool append)
         {
-            var stream = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.ReadWrite);
+            var stream = new FileStream(path, append ? FileMode.Append : FileMode.Create, FileAccess.Write, FileShare.ReadWrite);
             return new StreamWriter(stream, new UTF8Encoding(false)) { AutoFlush = true };
         }
 
@@ -58,8 +58,8 @@ namespace PerformanceImprove.Diagnostics
                     // must not silently disable the whole session.
                     try
                     {
-                        writer.Dispose();
-                        writer = Open(Path);
+                        try { writer?.Dispose(); } catch { }
+                        writer = Open(Path, true);
                         WriteCore(line);
                     }
                     catch (Exception retry)
@@ -87,9 +87,10 @@ namespace PerformanceImprove.Diagnostics
 
         internal static string Format(double elapsedSeconds, string kind, params object[] pairs)
         {
+            double safeSeconds = double.IsNaN(elapsedSeconds) || double.IsInfinity(elapsedSeconds) ? 0.0 : elapsedSeconds;
             var sb = new StringBuilder(192);
             sb.Append('{');
-            sb.Append("\"t\":").Append(elapsedSeconds.ToString("0.###", CultureInfo.InvariantCulture));
+            sb.Append("\"t\":").Append(safeSeconds.ToString("0.###", CultureInfo.InvariantCulture));
             sb.Append(",\"k\":").Append(Quote(kind));
             for (int i = 0; i < pairs.Length; i += 2)
             {
@@ -110,8 +111,12 @@ namespace PerformanceImprove.Diagnostics
                 case bool flag: sb.Append(flag ? "true" : "false"); return;
                 case int number: sb.Append(number.ToString(CultureInfo.InvariantCulture)); return;
                 case long number: sb.Append(number.ToString(CultureInfo.InvariantCulture)); return;
-                case double number: sb.Append(number.ToString("0.###", CultureInfo.InvariantCulture)); return;
-                case float number: sb.Append(((double)number).ToString("0.###", CultureInfo.InvariantCulture)); return;
+                case double number:
+                    sb.Append(double.IsNaN(number) || double.IsInfinity(number) ? "null" : number.ToString("0.###", CultureInfo.InvariantCulture));
+                    return;
+                case float number:
+                    sb.Append(float.IsNaN(number) || float.IsInfinity(number) ? "null" : ((double)number).ToString("0.###", CultureInfo.InvariantCulture));
+                    return;
                 default: sb.Append(Quote(Convert.ToString(value, CultureInfo.InvariantCulture))); return;
             }
         }

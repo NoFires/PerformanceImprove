@@ -1,5 +1,6 @@
 using System;
 using System.Reflection;
+using System.Threading;
 using HarmonyLib;
 using Kingmaker.Blueprints.Items.Ecnchantments;
 using UnityModManagerNet;
@@ -22,12 +23,32 @@ namespace PerformanceImprove.LoadCleanup
         private static Harmony harmony;
         private static UnityModManager.ModEntry entry;
         private static bool installed;
+        private static MethodInfo targetMethod;
         private static FieldInfo currentContext;
 
-        internal static bool Enabled = true;
+        internal static bool Enabled = false;
         internal static bool RuntimeOn = true;
         internal static long Suppressed;
         internal static Exception LastError;
+
+        internal static MethodInfo TargetMethod => targetMethod;
+        internal static bool HasPatch
+        {
+            get
+            {
+                if (targetMethod == null) return false;
+                HarmonyLib.Patches info = Harmony.GetPatchInfo(targetMethod);
+                if (info == null) return false;
+                foreach (Patch patch in info.Prefixes)
+                    if (patch.owner == Owner) return true;
+                return false;
+            }
+        }
+
+        internal static bool ShouldSuppress(bool enabled, bool runtimeOn, object currentContext)
+        {
+            return enabled && runtimeOn && currentContext == null;
+        }
 
         internal static bool Initialize(UnityModManager.ModEntry modEntry, bool enabled)
         {
@@ -42,10 +63,11 @@ namespace PerformanceImprove.LoadCleanup
                 currentContext = AccessTools.Field(typeof(ItemEnchantment), "m_CurrentContext");
                 if (currentContext == null)
                     throw new MissingFieldException(typeof(ItemEnchantment).FullName, "m_CurrentContext");
+                targetMethod = target;
                 harmony = new Harmony(Owner);
                 harmony.Patch(target, prefix: new HarmonyMethod(typeof(LegacyEnchantmentTolerance), nameof(Prefix)));
                 installed = true;
-                entry?.Logger.Log("Legacy enchantment tolerance installed: inactive enchantment dispose actions are skipped instead of aborting a save load.");
+                entry?.Logger.Log("Legacy enchantment tolerance installed: inactive enchantment dispose actions are skipped instead of aborting a save load (enabled=" + Enabled + ").");
                 return true;
             }
             catch (Exception ex)
@@ -54,6 +76,7 @@ namespace PerformanceImprove.LoadCleanup
                 entry?.Logger.LogException(ex);
                 harmony?.UnpatchAll(Owner);
                 harmony = null;
+                targetMethod = null;
                 installed = false;
                 return false;
             }
@@ -80,6 +103,7 @@ namespace PerformanceImprove.LoadCleanup
             Suppressed = 0;
             harmony?.UnpatchAll(Owner);
             harmony = null;
+            targetMethod = null;
             installed = false;
         }
 
@@ -88,8 +112,17 @@ namespace PerformanceImprove.LoadCleanup
             if (!Enabled || !RuntimeOn || __instance == null) return true;
             try
             {
-                if (currentContext.GetValue(__instance) != null) return true;
-                Suppressed++;
+                if (!ShouldSuppress(Enabled, RuntimeOn, currentContext.GetValue(__instance))) return true;
+                long hits = Interlocked.Increment(ref Suppressed);
+                if (hits == 1 || hits % 50 == 0)
+                {
+                    try
+                    {
+                        entry?.Logger.Log("Legacy enchantment tolerance: skipped inactive RunActionInContext ("
+                            + (__instance.Blueprint?.name ?? "unknown") + ", total " + hits + ").");
+                    }
+                    catch { }
+                }
                 return false;
             }
             catch

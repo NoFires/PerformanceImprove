@@ -44,9 +44,37 @@ namespace PerformanceImprove.Diagnostics
         private volatile bool enabled;
         private volatile bool skipKnownReadd;
 
-        private FieldInfo loadingCurrent, loadingTimer;
+        internal readonly struct ProbeSpec
+        {
+            internal readonly string TypeName;
+            internal readonly string[] Methods;
+            internal ProbeSpec(string typeName, params string[] methods) { TypeName = typeName; Methods = methods; }
+        }
+
+        internal static readonly ProbeSpec[] StandardProbes =
+        {
+            new ProbeSpec("Kingmaker.UnitLogic.UnitHelper", "CreatePreview", "Copy", "CopyFacts", "CopyItems"),
+            new ProbeSpec("Kingmaker.UnitLogic.Class.LevelUp.LevelUpController", ".ctor", "Start", "UpdatePreview", "Commit", "Stop", "ApplyLevelUpActions"),
+            new ProbeSpec("Kingmaker.UI.MVVM._VM.ServiceWindows.CharacterInfo.Sections.Progression.Main.UnitProgressionVM", ".ctor", "RefreshData", "DisposeImplementation"),
+            new ProbeSpec("Kingmaker.UI.MVVM._VM.ServiceWindows.CharacterInfo.Sections.Progression.Main.ClassProgressionVM", ".ctor"),
+            new ProbeSpec("Kingmaker.UI.MVVM._VM.ServiceWindows.CharacterInfo.Sections.Progression.Main.ProgressionVM", ".ctor"),
+            new ProbeSpec("Kingmaker.UI.MVVM._VM.CharGen.CharGenVM", ".ctor", "DisposeImplementation"),
+            new ProbeSpec("Kingmaker.UI.MVVM._VM.CharGen.Phases.FeatureSelector.CharGenFeatureSelectorStateVM", "CreateFeaturesList", "UpdateFeatureState"),
+            new ProbeSpec("Kingmaker.UI.MVVM._VM.ServiceWindows.CharacterInfo.CharacterInfoVM", ".ctor", "CreateVMs", "DisposeImplementation"),
+            new ProbeSpec("Kingmaker.EntitySystem.Persistence.AreaDataStash", "UnstashAreaState", "StashAreaState"),
+            new ProbeSpec("Kingmaker.EntitySystem.Persistence.Scenes.SceneLoader", "MatchStateWithScene", "LoadSceneEntities"),
+            new ProbeSpec("Kingmaker.EntitySystem.AreaPersistentState", "PostLoad", "TurnOn"),
+            new ProbeSpec("Kingmaker.EntitySystem.SceneEntitiesState", "PostLoad", "TurnOn"),
+            new ProbeSpec("Kingmaker.ResourceLinks.ResourcesPreload", "PreloadUnitViews", "PreloadMapObjectViews"),
+            // Omit TryToUnloadBanks: AkAudioService calls it every frame (1.48M calls / 5.28s overhead in 7h log).
+            new ProbeSpec("Kingmaker.Sound.SoundBanksManager", "LoadBanks", "MarkBanksToUnload", "UnloadNotUsed"),
+            new ProbeSpec("Kingmaker.Blueprints.ResourcesLibrary", "CleanupLoadedCache", "StartPreloadingMode", "StopPreloadingMode"),
+            new ProbeSpec("Kingmaker.BundlesLoading.BundlesLoadService", "RequestBundle")
+        };
+
+        private FieldInfo loadingCurrent, loadingTimer, gameInstanceField;
+        private PropertyInfo currentlyLoadedAreaProperty;
         private Type gameType, loadingProcessType;
-        private WeakReference loadingInstance;
 
         internal string LogPath => sink?.Path;
         internal string LastError { get; private set; }
@@ -74,6 +102,8 @@ namespace PerformanceImprove.Diagnostics
                 harmony = new Harmony(HarmonyId);
                 process = Process.GetCurrentProcess();
                 gameType = AccessTools.TypeByName("Kingmaker.Game");
+                gameInstanceField = gameType == null ? null : AccessTools.Field(gameType, "s_Instance");
+                currentlyLoadedAreaProperty = gameType == null ? null : AccessTools.Property(gameType, "CurrentlyLoadedArea");
                 loadingProcessType = AccessTools.TypeByName("Kingmaker.EntitySystem.Persistence.LoadingProcess");
                 instance = this;
                 WriteSession();
@@ -124,6 +154,8 @@ namespace PerformanceImprove.Diagnostics
             process = null;
             try { sink?.Dispose(); } catch { }
             sink = null;
+            gameInstanceField = null;
+            currentlyLoadedAreaProperty = null;
             lock (gate) timings.Clear();
         }
 
@@ -238,10 +270,10 @@ namespace PerformanceImprove.Diagnostics
         {
             try
             {
-                if (gameType == null) return "unavailable";
-                object game = AccessTools.Field(gameType, "s_Instance")?.GetValue(null);
+                if (gameInstanceField == null || currentlyLoadedAreaProperty == null) return "unavailable";
+                object game = gameInstanceField.GetValue(null);
                 if (game == null) return "unavailable";
-                object area = AccessTools.Property(gameType, "CurrentlyLoadedArea")?.GetValue(game, null);
+                object area = currentlyLoadedAreaProperty.GetValue(game, null);
                 return area?.ToString() ?? "none";
             }
             catch { return "unavailable"; }
@@ -287,22 +319,9 @@ namespace PerformanceImprove.Diagnostics
 
         private void InstallProbes()
         {
-            Probe("Kingmaker.UnitLogic.UnitHelper", "CreatePreview", "Copy", "CopyFacts", "CopyItems");
-            Probe("Kingmaker.UnitLogic.Class.LevelUp.LevelUpController", ".ctor", "Start", "UpdatePreview", "Commit", "Stop", "ApplyLevelUpActions");
-            Probe("Kingmaker.UI.MVVM._VM.ServiceWindows.CharacterInfo.Sections.Progression.Main.UnitProgressionVM", ".ctor", "RefreshData", "DisposeImplementation");
-            Probe("Kingmaker.UI.MVVM._VM.ServiceWindows.CharacterInfo.Sections.Progression.Main.ClassProgressionVM", ".ctor");
-            Probe("Kingmaker.UI.MVVM._VM.ServiceWindows.CharacterInfo.Sections.Progression.Main.ProgressionVM", ".ctor");
-            Probe("Kingmaker.UI.MVVM._VM.CharGen.CharGenVM", ".ctor", "DisposeImplementation");
-            Probe("Kingmaker.UI.MVVM._VM.CharGen.Phases.FeatureSelector.CharGenFeatureSelectorStateVM", "CreateFeaturesList", "UpdateFeatureState");
-            Probe("Kingmaker.UI.MVVM._VM.ServiceWindows.CharacterInfo.CharacterInfoVM", ".ctor", "CreateVMs", "DisposeImplementation");
-            Probe("Kingmaker.EntitySystem.Persistence.AreaDataStash", "UnstashAreaState", "StashAreaState");
-            Probe("Kingmaker.EntitySystem.Persistence.Scenes.SceneLoader", "MatchStateWithScene", "LoadSceneEntities");
-            Probe("Kingmaker.EntitySystem.Persistence.AreaPersistentState", "PostLoad", "TurnOn");
-            Probe("Kingmaker.EntitySystem.SceneEntitiesState", "PostLoad", "TurnOn");
-            Probe("Kingmaker.ResourceLinks.ResourcesPreload", "PreloadUnitViews", "PreloadMapObjectViews");
-            Probe("Kingmaker.Sound.SoundBanksManager", "LoadBanks", "MarkBanksToUnload", "UnloadNotUsed", "TryToUnloadBanks");
-            Probe("Kingmaker.Blueprints.ResourcesLibrary", "CleanupLoadedCache", "StartPreloadingMode", "StopPreloadingMode");
-            Probe("Kingmaker.BundlesLoading.BundlesLoadService", "RequestBundle");
+            missing.Clear();
+            foreach (ProbeSpec spec in StandardProbes)
+                Probe(spec.TypeName, spec.Methods);
 
             PatchSpecial(typeof(UnitHelper), "CopySpellbook", "CopySpellbookPrefix", "CopySpellbookFinalizer");
             PatchSpecial(typeof(Spellbook), "AddKnown", "AddKnownPrefix", "AddKnownFinalizer");
@@ -445,9 +464,13 @@ namespace PerformanceImprove.Diagnostics
                 CopyScope.NoteAddKnown(duplicate);
                 if (duplicate && host.skipKnownReadd && !CopyScope.InLearn)
                 {
-                    __result = FindKnown(__instance, spellLevel, spell);
-                    CopyScope.NoteSkipped();
-                    return false;
+                    AbilityData existing = FindKnown(__instance, spellLevel, spell);
+                    if (existing != null)
+                    {
+                        __result = existing;
+                        CopyScope.NoteSkipped();
+                        return false;
+                    }
                 }
             }
             catch { }
@@ -524,7 +547,6 @@ namespace PerformanceImprove.Diagnostics
             if (host == null || !host.enabled) return;
             try
             {
-                host.loadingInstance = new WeakReference(__instance);
                 host.EmitMemory("loading_start");
                 host.WriteLoading("loading_start", host.loadingCurrent?.GetValue(__instance), 0, null);
             }
