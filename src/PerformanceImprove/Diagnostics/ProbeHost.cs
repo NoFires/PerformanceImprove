@@ -1,10 +1,13 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Security.Cryptography;
+using System.Text;
 using HarmonyLib;
 using Kingmaker.EntitySystem.Entities;
 using Kingmaker.UnitLogic;
@@ -12,6 +15,7 @@ using Kingmaker.UnitLogic.Abilities;
 using Kingmaker.UnitLogic.Abilities.Blueprints;
 using UnityEngine;
 using UnityEngine.Profiling;
+using UnityEngine.Rendering;
 using UnityModManagerNet;
 using WrathPerformanceLab;
 
@@ -54,7 +58,11 @@ namespace PerformanceImprove.Diagnostics
         internal static readonly ProbeSpec[] StandardProbes =
         {
             new ProbeSpec("Kingmaker.UnitLogic.UnitHelper", "CreatePreview", "Copy", "CopyFacts", "CopyItems"),
-            new ProbeSpec("Kingmaker.UnitLogic.Class.LevelUp.LevelUpController", ".ctor", "Start", "UpdatePreview", "Commit", "Stop", "ApplyLevelUpActions"),
+            new ProbeSpec("Kingmaker.UnitLogic.Class.LevelUp.LevelUpController", ".ctor", "Start", "UpdatePreview", "Commit", "Stop", "ApplyLevelUpActions", "SelectClass", "ApplyClassMechanics", "ApplySpellbook", "ApplySkillPoints", "GetPlan"),
+            new ProbeSpec("Kingmaker.UnitLogic.UnitProgressionData", "ReapplyFeaturesOnLevelUp"),
+            new ProbeSpec("Kingmaker.Blueprints.Classes.AddClassLevels", "LevelUp", "AddLevel", "PerformSelections", "PrepareSpellbook"),
+            new ProbeSpec("Kingmaker.Controllers.EntityCreationController", "SpawnUnit"),
+            new ProbeSpec("Kingmaker.EntitySystem.Entities.UnitPlaceholderEntityData", "BecomeUnit", "OnApplyPostLoadFixes"),
             new ProbeSpec("Kingmaker.UI.MVVM._VM.ServiceWindows.CharacterInfo.Sections.Progression.Main.UnitProgressionVM", ".ctor", "RefreshData", "DisposeImplementation"),
             new ProbeSpec("Kingmaker.UI.MVVM._VM.ServiceWindows.CharacterInfo.Sections.Progression.Main.ClassProgressionVM", ".ctor"),
             new ProbeSpec("Kingmaker.UI.MVVM._VM.ServiceWindows.CharacterInfo.Sections.Progression.Main.ProgressionVM", ".ctor"),
@@ -72,9 +80,31 @@ namespace PerformanceImprove.Diagnostics
             new ProbeSpec("Kingmaker.BundlesLoading.BundlesLoadService", "RequestBundle")
         };
 
-        private FieldInfo loadingCurrent, loadingTimer, gameInstanceField;
+        private sealed class ProbeBakeSession
+        {
+            internal string Scene;
+            internal string Area;
+            internal int TotalProbes;
+            internal int RealtimeProbes;
+            internal string Resolutions;
+            internal string TimeSlicing;
+            internal bool RealtimeEnabled;
+            internal int Vsync;
+            internal int TargetFps;
+            internal long StartTicks;
+            internal int Frames;
+            internal double SumFrameMs;
+            internal double MaxFrameMs;
+        }
+
+        private readonly FrameAggregator frameAggregator = new FrameAggregator(FrameAggregator.DefaultWindowSeconds);
+        private readonly Dictionary<int, ProbeBakeSession> activeProbeBakes = new Dictionary<int, ProbeBakeSession>();
+        private int lastGc0 = -1;
+
+        private FieldInfo loadingInstanceField, loadingCurrent, loadingTimer, gameInstanceField;
+        private FieldInfo lightReflectionProbesField, lightBakingProbesField;
         private PropertyInfo currentlyLoadedAreaProperty;
-        private Type gameType, loadingProcessType;
+        private Type gameType, loadingProcessType, lightControllerType;
 
         internal string LogPath => sink?.Path;
         internal string LastError { get; private set; }
@@ -105,6 +135,8 @@ namespace PerformanceImprove.Diagnostics
                 gameInstanceField = gameType == null ? null : AccessTools.Field(gameType, "s_Instance");
                 currentlyLoadedAreaProperty = gameType == null ? null : AccessTools.Property(gameType, "CurrentlyLoadedArea");
                 loadingProcessType = AccessTools.TypeByName("Kingmaker.EntitySystem.Persistence.LoadingProcess");
+                loadingInstanceField = loadingProcessType == null ? null : AccessTools.Field(loadingProcessType, "s_Instance");
+                lastGc0 = GC.CollectionCount(0);
                 instance = this;
                 WriteSession();
                 InstallProbes();
@@ -132,6 +164,7 @@ namespace PerformanceImprove.Diagnostics
         {
             if (!enabled && sink == null) return true;
             enabled = false;
+            EmitFrames(clock.Elapsed.TotalSeconds, force: true);
             FlushTimings();
             sink?.Flush();
             Shutdown();
@@ -141,6 +174,7 @@ namespace PerformanceImprove.Diagnostics
         internal void Unload()
         {
             enabled = false;
+            EmitFrames(clock.Elapsed.TotalSeconds, force: true);
             FlushTimings();
             Shutdown();
         }
@@ -155,7 +189,13 @@ namespace PerformanceImprove.Diagnostics
             try { sink?.Dispose(); } catch { }
             sink = null;
             gameInstanceField = null;
+            loadingInstanceField = null;
             currentlyLoadedAreaProperty = null;
+            lightControllerType = null;
+            lightReflectionProbesField = null;
+            lightBakingProbesField = null;
+            lastGc0 = -1;
+            activeProbeBakes.Clear();
             lock (gate) timings.Clear();
         }
 
@@ -163,10 +203,49 @@ namespace PerformanceImprove.Diagnostics
         {
             if (!enabled) return;
             double now = clock.Elapsed.TotalSeconds;
+
+            double unscaledMs = Time.unscaledDeltaTime * 1000.0;
+            double frameMs = unscaledMs > 0.0 ? unscaledMs : delta * 1000.0;
+            int gcNow = GC.CollectionCount(0);
+            int gcDelta = lastGc0 < 0 ? 0 : Math.Max(0, gcNow - lastGc0);
+            lastGc0 = gcNow;
+
+            FrameBucket bucket = IsLoadingNow()
+                ? FrameBucket.Loading
+                : (IsAreaLoaded() ? FrameBucket.Ingame : FrameBucket.Menu);
+            frameAggregator.Add(now, frameMs, gcDelta, bucket);
+            EmitFrames(now, force: false);
+
             if (now < nextSample) return;
             nextSample = now + sampleSeconds;
             FlushTimings();
             EmitMemory("periodic");
+        }
+
+        private bool IsLoadingNow()
+        {
+            try
+            {
+                var lp = loadingInstanceField?.GetValue(null) as Kingmaker.EntitySystem.Persistence.LoadingProcess;
+                return lp != null && lp.IsLoadingInProcess;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private bool IsAreaLoaded()
+        {
+            try
+            {
+                var game = gameInstanceField?.GetValue(null) as Kingmaker.Game;
+                return game != null && game.CurrentlyLoadedArea != null;
+            }
+            catch
+            {
+                return false;
+            }
         }
 
         // ---- session + records -----------------------------------------------------------------
@@ -205,7 +284,42 @@ namespace PerformanceImprove.Diagnostics
                 "assembly_sha256", assemblyHash,
                 "sample_seconds", sampleSeconds,
                 "skip_known_readd", skipKnownReadd,
+                "gc_incremental", GcTuning.Main.RuntimeIsIncremental,
+                "gc_slice_ns", unchecked((long)GcTuning.Main.RuntimeSliceNs),
+                "boot_config_state", GcTuning.Main.BootStateLabel,
+                "gc_guard_streak", GcTuning.Main.UncleanStreak,
                 "mods", mods);
+            sink.Flush();
+        }
+
+        private void EmitFrames(double now, bool force)
+        {
+            if (sink == null) return;
+            List<FrameSummary> summaries = frameAggregator.FlushIfDue(now, force);
+            if (summaries.Count == 0) return;
+            double monoHeapMb = Profiler.GetMonoHeapSizeLong() / (1024.0 * 1024.0);
+            bool gcIncremental = GcTuning.Main.RuntimeIsIncremental;
+            long gcSliceNs = unchecked((long)GcTuning.Main.RuntimeSliceNs);
+            for (int i = 0; i < summaries.Count; i++)
+            {
+                FrameSummary s = summaries[i];
+                sink.Write(now, "frames",
+                    "bucket", s.BucketName,
+                    "frames", s.Frames,
+                    "seconds", s.Seconds,
+                    "avg_ms", s.AvgMs,
+                    "p99_ms", s.P99Ms,
+                    "worst_ms", s.WorstMs,
+                    "over50", s.Over50,
+                    "over100", s.Over100,
+                    "over250", s.Over250,
+                    "ms_in_over50", s.MsInOver50,
+                    "long_with_gc", s.LongWithGc,
+                    "gc0_delta", s.Gc0Delta,
+                    "mono_heap_mb", monoHeapMb,
+                    "gc_incremental", gcIncremental,
+                    "gc_slice_ns", gcSliceNs);
+            }
             sink.Flush();
         }
 
@@ -328,6 +442,7 @@ namespace PerformanceImprove.Diagnostics
             PatchSpecial(typeof(Spellbook), "AddSpecial", "AddSpecialPrefix", "AddSpecialFinalizer");
             PatchSpecial(typeof(Spellbook), "AddBaseLevel", "AddBaseLevelPrefix", "AddBaseLevelFinalizer");
             InstallLoadingProbes();
+            InstallReflectionProbeDiagnostics();
             if (sink != null)
             {
                 sink.Write(clock.Elapsed.TotalSeconds, "probes",
@@ -397,6 +512,30 @@ namespace PerformanceImprove.Diagnostics
                     finalizer: new HarmonyMethod(typeof(ProbeHost).GetMethod(nameof(LoadingFinished), BindingFlags.Static | BindingFlags.NonPublic)));
             }
             catch (Exception ex) { missing.Add("loading:" + ex.GetType().Name); }
+        }
+
+        private void InstallReflectionProbeDiagnostics()
+        {
+            lightControllerType = AccessTools.TypeByName("Kingmaker.Visual.DayNightCycle.LightController");
+            if (lightControllerType == null) { missing.Add("type:LightController"); return; }
+            try
+            {
+                lightReflectionProbesField = AccessTools.Field(lightControllerType, "m_ReflectionProbes");
+                lightBakingProbesField = AccessTools.Field(lightControllerType, "m_BakingProbes");
+                MethodInfo bake = AccessTools.DeclaredMethod(lightControllerType, "BakeReflectionProbes", Type.EmptyTypes);
+                MethodInfo update = AccessTools.DeclaredMethod(lightControllerType, "Update", Type.EmptyTypes);
+                if (lightReflectionProbesField == null || lightBakingProbesField == null || bake == null || update == null)
+                {
+                    missing.Add("light:members");
+                    return;
+                }
+                harmony.Patch(bake,
+                    postfix: new HarmonyMethod(typeof(ProbeHost).GetMethod(nameof(ProbeBakeStarted), BindingFlags.Static | BindingFlags.NonPublic)));
+                harmony.Patch(update,
+                    prefix: new HarmonyMethod(typeof(ProbeHost).GetMethod(nameof(ProbeBakeUpdatePrefix), BindingFlags.Static | BindingFlags.NonPublic)),
+                    postfix: new HarmonyMethod(typeof(ProbeHost).GetMethod(nameof(ProbeBakeUpdatePostfix), BindingFlags.Static | BindingFlags.NonPublic)));
+            }
+            catch (Exception ex) { missing.Add("light:" + ex.GetType().Name); }
         }
 
         // ---- patch bodies (static, invoked by Harmony) -----------------------------------------
@@ -565,6 +704,151 @@ namespace PerformanceImprove.Diagnostics
                 host.WriteLoading("loading", __state.Stage, ms, __exception);
             }
             catch { }
+        }
+
+        private static void ProbeBakeStarted(object __instance)
+        {
+            ProbeHost host = instance;
+            if (host == null || !host.enabled || __instance == null) return;
+            try
+            {
+                IList allProbes = host.lightReflectionProbesField?.GetValue(__instance) as IList;
+                ICollection bakingProbes = host.lightBakingProbesField?.GetValue(__instance) as ICollection;
+                int totalProbes = allProbes?.Count ?? 0;
+                int bakingCount = bakingProbes?.Count ?? 0;
+                if (totalProbes == 0 && bakingCount == 0) return;
+
+                int realtimeCount = 0;
+                string timeSlicing = "none";
+                var resolutionCounts = new Dictionary<int, int>();
+                if (allProbes != null)
+                {
+                    for (int i = 0; i < allProbes.Count; i++)
+                    {
+                        var probe = allProbes[i] as ReflectionProbe;
+                        if (probe == null) continue;
+                        int res = probe.resolution;
+                        int existing;
+                        resolutionCounts.TryGetValue(res, out existing);
+                        resolutionCounts[res] = existing + 1;
+                        if (probe.mode == ReflectionProbeMode.Realtime)
+                        {
+                            if (realtimeCount == 0) timeSlicing = probe.timeSlicingMode.ToString();
+                            realtimeCount++;
+                        }
+                    }
+                }
+
+                string sceneName = (__instance as Component)?.gameObject.scene.name ?? string.Empty;
+                var session = new ProbeBakeSession
+                {
+                    Scene = sceneName,
+                    Area = host.Area(),
+                    TotalProbes = totalProbes,
+                    RealtimeProbes = realtimeCount,
+                    Resolutions = FormatResolutionCounts(resolutionCounts),
+                    TimeSlicing = timeSlicing,
+                    RealtimeEnabled = QualitySettings.realtimeReflectionProbes,
+                    Vsync = QualitySettings.vSyncCount,
+                    TargetFps = Application.targetFrameRate,
+                    StartTicks = Stopwatch.GetTimestamp()
+                };
+
+                if (bakingCount > 0 && __instance is UnityEngine.Object unityObj)
+                {
+                    host.activeProbeBakes[unityObj.GetInstanceID()] = session;
+                }
+                else
+                {
+                    host.EmitProbeBake(session, 0.0);
+                }
+            }
+            catch { }
+        }
+
+        private static void ProbeBakeUpdatePrefix(object __instance, out int __state)
+        {
+            __state = -1;
+            ProbeHost host = instance;
+            if (host == null || !host.enabled || host.activeProbeBakes.Count == 0 || !(__instance is UnityEngine.Object unityObj))
+                return;
+            try
+            {
+                if (!host.activeProbeBakes.ContainsKey(unityObj.GetInstanceID())) return;
+                ICollection baking = host.lightBakingProbesField?.GetValue(__instance) as ICollection;
+                __state = baking?.Count ?? 0;
+            }
+            catch { __state = -1; }
+        }
+
+        private static void ProbeBakeUpdatePostfix(object __instance, int __state)
+        {
+            if (__state < 0) return;
+            ProbeHost host = instance;
+            if (host == null || !host.enabled || !(__instance is UnityEngine.Object unityObj)) return;
+            try
+            {
+                int id = unityObj.GetInstanceID();
+                ProbeBakeSession session;
+                if (!host.activeProbeBakes.TryGetValue(id, out session)) return;
+
+                double frameMs = Time.unscaledDeltaTime * 1000.0;
+                if (frameMs > 0.0 && !double.IsNaN(frameMs) && !double.IsInfinity(frameMs))
+                {
+                    session.Frames++;
+                    session.SumFrameMs += frameMs;
+                    if (frameMs > session.MaxFrameMs) session.MaxFrameMs = frameMs;
+                }
+
+                ICollection baking = host.lightBakingProbesField?.GetValue(__instance) as ICollection;
+                int remaining = baking?.Count ?? 0;
+                if (remaining == 0)
+                {
+                    host.activeProbeBakes.Remove(id);
+                    double totalMs = (Stopwatch.GetTimestamp() - session.StartTicks) * 1000.0 / Stopwatch.Frequency;
+                    host.EmitProbeBake(session, totalMs);
+                }
+            }
+            catch { }
+        }
+
+        private void EmitProbeBake(ProbeBakeSession session, double elapsedMs)
+        {
+            if (sink == null || session == null) return;
+            double avgFrameMs = session.Frames > 0 ? session.SumFrameMs / session.Frames : 0.0;
+            sink.Write(clock.Elapsed.TotalSeconds, "probe_bake",
+                "scene", session.Scene,
+                "area", session.Area,
+                "total_probes", session.TotalProbes,
+                "realtime_probes", session.RealtimeProbes,
+                "resolutions", session.Resolutions,
+                "time_slicing", session.TimeSlicing,
+                "realtime_enabled", session.RealtimeEnabled,
+                "vsync", session.Vsync,
+                "target_fps", session.TargetFps,
+                "frames", session.Frames,
+                "ms", elapsedMs,
+                "avg_frame_ms", avgFrameMs,
+                "max_frame_ms", session.MaxFrameMs);
+            sink.Flush();
+        }
+
+        private static string FormatResolutionCounts(Dictionary<int, int> counts)
+        {
+            if (counts == null || counts.Count == 0) return string.Empty;
+            var keys = new int[counts.Count];
+            counts.Keys.CopyTo(keys, 0);
+            Array.Sort(keys);
+            var sb = new StringBuilder();
+            for (int i = 0; i < keys.Length; i++)
+            {
+                if (i > 0) sb.Append(',');
+                int r = keys[i];
+                sb.Append(r.ToString(CultureInfo.InvariantCulture))
+                  .Append('x')
+                  .Append(counts[r].ToString(CultureInfo.InvariantCulture));
+            }
+            return sb.ToString();
         }
     }
 }

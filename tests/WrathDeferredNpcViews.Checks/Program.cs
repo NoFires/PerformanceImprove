@@ -46,6 +46,102 @@ internal static class Program
         Check(!Policy.Allowed(Policy.AreaId, new string('0', 32)), "empty blueprint GUID rejected in broad mode");
         Check(Policy.NeedsFull(true, true, true, false, double.NaN, 45), "invalid NaN position cannot leave a model deferred");
         Check(Policy.NeedsFull(true, true, true, false, double.PositiveInfinity, 45), "invalid infinite position restores full view");
+
+        Check(Policy.AllowedArea(Policy.AreaId, false, 3, false), "legacy AllowedArea accepts Drezen in chapter 3");
+        Check(!Policy.AllowedArea(Policy.AreaId, false, 2, false), "legacy AllowedArea rejects Drezen in chapter 2");
+        Check(!Policy.AllowedArea("11111111111111111111111111111111", false, 4, false), "legacy AllowedArea rejects other areas");
+        Check(Policy.AllowedArea("11111111111111111111111111111111", false, 1, true), "generalized AllowedArea accepts regular areas in chapter 1");
+        Check(!Policy.AllowedArea("11111111111111111111111111111111", true, 4, true), "generalized AllowedArea excludes HideParty global map");
+        Check(!Policy.AllowedArea(Policy.StoryReturnAreaId, false, 5, true), "generalized AllowedArea excludes story return siege map");
+        Check(!Policy.AllowedArea("", false, 4, true) && !Policy.AllowedArea(null, false, 4, true), "AllowedArea rejects empty area guid");
+
+        Check(Policy.IsNonHostileFaction(true, false, false, false, false, false, false), "peaceful non-attacking faction accepted");
+        Check(!Policy.IsNonHostileFaction(false, false, false, false, false, false, false), "missing faction rejected");
+        Check(!Policy.IsNonHostileFaction(true, true, false, false, false, false, false), "directly controllable faction rejected");
+        Check(!Policy.IsNonHostileFaction(true, false, true, false, false, false, false), "player faction rejected");
+        Check(!Policy.IsNonHostileFaction(true, false, false, true, false, false, false), "AlwaysEnemy faction rejected");
+        Check(!Policy.IsNonHostileFaction(true, false, false, false, true, false, false), "EnemyForEveryone faction rejected");
+        Check(!Policy.IsNonHostileFaction(true, false, false, false, false, true, false), "faction attacking player rejected");
+        Check(!Policy.IsNonHostileFaction(true, false, false, false, false, false, true), "unit attacking player rejected");
+
+        Check(Policy.EligiblePlaceholderView(true, true, false, true, false, true, false, false, false, false, true, false, true),
+            "generalized placeholder view eligible when visible, live, optHide, non-hostile");
+        Check(!Policy.EligiblePlaceholderView(false, true, true, true, false, true, false, false, false, false, true, false, true),
+            "placeholder view disabled when DeferPlaceholders=false");
+        Check(!Policy.EligiblePlaceholderView(true, true, false, false, false, true, false, false, false, false, true, false, true),
+            "hidden placeholder view not deferred by view layer");
+        Check(!Policy.EligiblePlaceholderView(true, true, false, true, true, true, false, false, false, false, true, false, true),
+            "dead placeholder view rejected");
+        Check(!Policy.EligiblePlaceholderView(true, true, false, true, false, true, true, false, false, false, true, false, true),
+            "vendor placeholder view rejected");
+        Check(!Policy.EligiblePlaceholderView(true, true, false, true, false, true, false, true, false, false, true, false, true),
+            "doll placeholder view rejected");
+        Check(!Policy.EligiblePlaceholderView(true, true, false, true, false, true, false, false, true, false, true, false, true),
+            "ragdoll placeholder view rejected");
+        Check(!Policy.EligiblePlaceholderView(true, true, false, true, false, true, false, false, false, true, true, false, true),
+            "dismemberment placeholder view rejected");
+        Check(!Policy.EligiblePlaceholderView(true, true, false, true, false, true, false, false, false, false, true, true, true),
+            "companion placeholder view rejected");
+        Check(!Policy.EligiblePlaceholderView(true, true, false, true, false, true, false, false, false, false, true, false, false),
+            "hostile placeholder view rejected");
+        Check(!Policy.EligiblePlaceholderView(true, true, false, true, false, false, false, false, false, false, true, false, true),
+            "non-optHide combat/dungeon unit rejected in generalized mode");
+        Check(Policy.EligiblePlaceholderView(true, false, true, true, false, false, false, false, false, false, true, false, true),
+            "Drezen-only placeholder mode accepts Drezen non-optHide safe NPC");
+
+        Check(!Policy.ShouldCutsceneTripBarrier(true, true, false, false, true), "ambient background cutscene does not trip global barrier");
+        Check(!Policy.ShouldCutsceneTripBarrier(true, true, false, false, false), "non-locking non-exclusive cutscene does not trip global barrier");
+        Check(Policy.ShouldCutsceneTripBarrier(true, true, true, false, false), "LockControls cutscene trips barrier");
+        Check(Policy.ShouldCutsceneTripBarrier(true, true, false, true, false), "Exclusive cutscene trips barrier");
+        Check(Policy.ShouldCutsceneTripBarrier(false, true, false, false, false) &&
+            Policy.ShouldCutsceneTripBarrier(true, false, false, false, false), "null cutscene player or blueprint fails closed to barrier");
+
+        Check(Policy.ShouldCutsceneRequireActor(false, true, true, false, false, true) &&
+            Policy.ShouldCutsceneRequireActor(false, true, true, false, false, false),
+            "ShouldCutsceneRequireActor preserves legacy eager actor restore when DeferPlaceholders=false");
+        Check(!Policy.ShouldCutsceneRequireActor(true, true, true, false, false, true) &&
+            !Policy.ShouldCutsceneRequireActor(true, true, true, false, false, false),
+            "ShouldCutsceneRequireActor skips non-locking non-exclusive cutscenes when DeferPlaceholders=true");
+        Check(Policy.ShouldCutsceneRequireActor(true, true, true, true, false, false) &&
+            Policy.ShouldCutsceneRequireActor(true, true, true, false, true, false) &&
+            Policy.ShouldCutsceneRequireActor(true, false, true, false, false, false) &&
+            Policy.ShouldCutsceneRequireActor(true, true, false, false, false, false),
+            "ShouldCutsceneRequireActor restores actors for locking, exclusive, or malformed cutscenes");
+
+        Check(Policy.ShouldEvaluatorForceRestore(false, true, false, false) &&
+            Policy.ShouldEvaluatorForceRestore(false, true, true, false) &&
+            Policy.ShouldEvaluatorForceRestore(false, false, false, false),
+            "ShouldEvaluatorForceRestore preserves legacy restore when DeferPlaceholders=false");
+        Check(!Policy.ShouldEvaluatorForceRestore(true, true, false, false) &&
+            !Policy.ShouldEvaluatorForceRestore(true, true, true, true),
+            "ShouldEvaluatorForceRestore skips evaluator restore during loading when DeferPlaceholders=true");
+        Check(!Policy.ShouldEvaluatorForceRestore(true, false, true, false),
+            "ShouldEvaluatorForceRestore skips non-blocking ambient cutscene ticks after loading");
+        Check(Policy.ShouldEvaluatorForceRestore(true, false, true, true) &&
+            Policy.ShouldEvaluatorForceRestore(true, false, false, false),
+            "ShouldEvaluatorForceRestore keeps blocking cutscenes and post-load scripts eager");
+
+        Check(!Policy.EligiblePlaceholderView(true, true, false, true, false, true, false, false, false, false, true, false, true, hasRoaming: true) &&
+            Policy.EligiblePlaceholderView(true, true, false, true, false, true, false, false, false, false, true, false, true, hasRoaming: false),
+            "roaming placeholder view excluded from deferral");
+
+        Check(!Policy.ShouldDeferNonUrgentWarm(0.016f, 0, 0), "healthy frame with idle atlas queues allows offscreen prewarm");
+        Check(Policy.ShouldDeferNonUrgentWarm(0.030f, 0, 0), "slow frame defers offscreen prewarm");
+        Check(Policy.ShouldDeferNonUrgentWarm(0.016f, 1, 0), "pending CharacterAtlasService queue defers offscreen prewarm");
+        Check(Policy.ShouldDeferNonUrgentWarm(0.016f, 0, 1), "pending DxtCompressorService queue defers offscreen prewarm");
+        Check(!Policy.ShouldDeferNonUrgentWarm(float.NaN, 0, 0) && !Policy.ShouldDeferNonUrgentWarm(float.PositiveInfinity, 0, 0),
+            "NaN/Infinity frame delta with idle queues does not defer");
+        Check(Policy.ShouldDeferNonUrgentWarm(float.NaN, 1, 0), "NaN frame delta with pending atlas still defers");
+
+        Check(Policy.NextIngameScanDelay(Policy.WarmKind.Urgent, false, 0.016f) == 0.0, "urgent warm reschedules immediately");
+        Check(Math.Abs(Policy.NextIngameScanDelay(Policy.WarmKind.Viewport, false, 0.016f) - 0.035) < 1e-9, "viewport warm uses 35ms cooldown");
+        Check(Math.Abs(Policy.NextIngameScanDelay(Policy.WarmKind.OffscreenPrewarm, false, 0.016f) - 0.08) < 1e-9, "offscreen prewarm uses 80ms cooldown");
+        Check(Math.Abs(Policy.NextIngameScanDelay(Policy.WarmKind.None, true, 0.030f) - 0.12) < 1e-9, "slow-frame backpressure uses 120ms backoff");
+        Check(Math.Abs(Policy.NextIngameScanDelay(Policy.WarmKind.None, true, 0.016f) - 0.05) < 1e-9, "atlas-queue backpressure uses 50ms backoff");
+        Check(Math.Abs(Policy.NextIngameScanDelay(Policy.WarmKind.None, false, 0.016f) - 0.1) < 1e-9, "idle scan uses 100ms interval");
+
+        var defaults = new WrathDeferredNpcViews.Settings();
+        Check(!defaults.DeferPlaceholders && !defaults.AllPeacefulAreas, "new component A settings default to false");
     }
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static WeakReference AddUnrooted(WeakWorkSet<object> set)
@@ -210,5 +306,84 @@ internal static class Program
         var tryMethod = AccessTools.Method(typeof(Kingmaker.ElementsSystem.Evaluator<Kingmaker.EntitySystem.Entities.UnitEntityData>), "TryGetValue");
         Check(!PatchProcessor.GetOriginalInstructions(tryMethod).Any(c => c.operand is MethodInfo m && m.Name == "HandleGetValue"),
             "actual TryGetValue bypasses HandleGetValue and needs its own escape hook");
+
+        var phType = typeof(Kingmaker.EntitySystem.Entities.UnitPlaceholderEntityData);
+        Check(AccessTools.Method(phType, "BecomeUnit", Type.EmptyTypes) != null, "UnitPlaceholderEntityData.BecomeUnit() exists");
+        foreach (string f in new[] { "m_Blueprint", "m_IsInGame", "m_IsFinallyDead", "m_IsOptimizedHide",
+            "m_VendorTable", "m_Faction", "m_DollData", "m_Ragdoll", "m_Dismemberment", "m_Roaming" })
+            Check(AccessTools.Field(phType, f) != null, "UnitPlaceholderEntityData field exists: " + f);
+        Check(AccessTools.Field(phType, "m_Roaming")?.FieldType == typeof(Kingmaker.UnitLogic.Parts.UnitPartRoaming),
+            "UnitPlaceholderEntityData.m_Roaming has UnitPartRoaming type");
+
+        Check(AccessTools.Property(typeof(Kingmaker.Visual.CharacterSystem.CharacterAtlasService), "RequestsCount")?.PropertyType == typeof(int),
+            "CharacterAtlasService.RequestsCount int property exists");
+        var servicesType = AccessTools.TypeByName("Owlcat.Runtime.Core.Utils.Locator.Services");
+        var getServiceInstance = servicesType?.GetMethod("GetInstance", Type.EmptyTypes);
+        Check(getServiceInstance != null &&
+            getServiceInstance.MakeGenericMethod(typeof(Kingmaker.Visual.CharacterSystem.CharacterAtlasService)).ReturnType ==
+            typeof(Kingmaker.Visual.CharacterSystem.CharacterAtlasService),
+            "Services.GetInstance<CharacterAtlasService>() resolves cleanly");
+
+        var cpType = typeof(Kingmaker.AreaLogic.Cutscenes.CutscenePlayerData);
+        Check(AccessTools.Property(cpType, "LockControls")?.PropertyType == typeof(bool), "CutscenePlayerData.LockControls bool property exists");
+        Check(AccessTools.Property(cpType, "Exclusive")?.PropertyType == typeof(bool), "CutscenePlayerData.Exclusive bool property exists");
+        Check(AccessTools.Field(typeof(Kingmaker.AreaLogic.Cutscenes.Cutscene), "IsBackground")?.FieldType == typeof(bool),
+            "Cutscene.IsBackground bool field exists");
+        Check(AccessTools.Property(typeof(Kingmaker.Blueprints.Area.BlueprintArea), "HideParty")?.PropertyType == typeof(bool),
+            "BlueprintArea.HideParty bool property exists");
+
+        var markUnitMethod = AccessTools.Method(typeof(Kingmaker.AreaLogic.Cutscenes.CutsceneControlledUnit), "MarkUnit",
+            new[] { unit, typeof(Kingmaker.AreaLogic.Cutscenes.CutscenePlayerView) });
+        var markParams = markUnitMethod?.GetParameters();
+        var actorNeededMethod = AccessTools.Method(typeof(WrathDeferredNpcViews.Main), "ActorNeeded",
+            new[] { unit, typeof(Kingmaker.AreaLogic.Cutscenes.CutscenePlayerView) });
+        var actorParams = actorNeededMethod?.GetParameters();
+        Check(markUnitMethod != null && markParams.Length == 2 && markParams[0].Name == "unit" && markParams[1].Name == "player" &&
+            actorNeededMethod != null && actorParams.Length == 2 && actorParams[0].Name == "unit" && actorParams[1].Name == "player",
+            "CutsceneControlledUnit.MarkUnit and ActorNeeded have matching (unit, player) parameters");
+
+        var getControllingPlayer = AccessTools.Method(typeof(Kingmaker.AreaLogic.Cutscenes.CutsceneControlledUnit),
+            "GetControllingPlayer", new[] { unit });
+        Check(getControllingPlayer != null && getControllingPlayer.ReturnType == typeof(Kingmaker.AreaLogic.Cutscenes.CutscenePlayerView),
+            "CutsceneControlledUnit.GetControllingPlayer(UnitEntityData) returns CutscenePlayerView");
+
+        var npcCtxProp = AccessTools.Property(typeof(Kingmaker.Designers.EventConditionActionSystem.NamedParameters.NamedParametersContext.ContextData), "Current");
+        var npcCutsceneProp = AccessTools.Property(typeof(Kingmaker.Designers.EventConditionActionSystem.NamedParameters.NamedParametersContext), "Cutscene");
+        Check(npcCtxProp != null && npcCutsceneProp != null &&
+            Kingmaker.ElementsSystem.ContextData<Kingmaker.Designers.EventConditionActionSystem.NamedParameters.NamedParametersContext.ContextData>.Current == null,
+            "NamedParametersContext.ContextData.Current is null outside cutscene context");
+        var npcContext = new Kingmaker.Designers.EventConditionActionSystem.NamedParameters.NamedParametersContext();
+        using (npcContext.RequestContextData())
+        {
+            Check(ReferenceEquals(
+                Kingmaker.ElementsSystem.ContextData<Kingmaker.Designers.EventConditionActionSystem.NamedParameters.NamedParametersContext.ContextData>.Current?.Context,
+                npcContext),
+                "NamedParametersContext.RequestContextData populates ContextData.Current cleanly offline");
+        }
+        Check(Kingmaker.ElementsSystem.ContextData<Kingmaker.Designers.EventConditionActionSystem.NamedParameters.NamedParametersContext.ContextData>.Current == null,
+            "NamedParametersContext.ContextData.Current resets after Dispose");
+
+        var equipOn = AccessTools.Method(typeof(Kingmaker.AreaLogic.Cutscenes.Commands.CommandEquipItemsTemporally), "OnTurnOn", new[] { cpType });
+        var equipOff = AccessTools.Method(typeof(Kingmaker.AreaLogic.Cutscenes.Commands.CommandEquipItemsTemporally), "OnTurnOff", new[] { cpType });
+        var crossfadeRun = AccessTools.Method(typeof(Kingmaker.AreaLogic.Cutscenes.Commands.CommandCrossfadeToIdle), "OnRun", new[] { cpType, typeof(bool) });
+        var equipHook = AccessTools.Method(typeof(WrathDeferredNpcViews.Main), "CutsceneEquipNeeded");
+        var crossfadeHook = AccessTools.Method(typeof(WrathDeferredNpcViews.Main), "CutsceneCrossfadeNeeded");
+        Check(equipOn != null && equipOff != null && crossfadeRun != null && equipHook != null && crossfadeHook != null,
+            "visual cutscene escape methods exist");
+
+        var fixHarmony = new Harmony("WrathDeferredNpcViews.Checks.Fix2Hooks");
+        try
+        {
+            fixHarmony.Patch(markUnitMethod, prefix: new HarmonyMethod(actorNeededMethod));
+            fixHarmony.Patch(equipOn, prefix: new HarmonyMethod(equipHook));
+            fixHarmony.Patch(equipOff, prefix: new HarmonyMethod(equipHook));
+            fixHarmony.Patch(crossfadeRun, prefix: new HarmonyMethod(crossfadeHook));
+            Check(Harmony.GetPatchInfo(markUnitMethod)?.Prefixes.Any(p => p.owner == fixHarmony.Id) == true &&
+                Harmony.GetPatchInfo(equipOn)?.Prefixes.Any(p => p.owner == fixHarmony.Id) == true &&
+                Harmony.GetPatchInfo(equipOff)?.Prefixes.Any(p => p.owner == fixHarmony.Id) == true &&
+                Harmony.GetPatchInfo(crossfadeRun)?.Prefixes.Any(p => p.owner == fixHarmony.Id) == true,
+                "ActorNeeded and visual cutscene escape hooks attach cleanly via Harmony");
+        }
+        finally { fixHarmony.UnpatchAll(fixHarmony.Id); }
     }
 }

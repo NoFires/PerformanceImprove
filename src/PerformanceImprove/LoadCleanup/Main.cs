@@ -2,11 +2,13 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using HarmonyLib;
 using Kingmaker;
 using Kingmaker.Blueprints.Area;
 using Kingmaker.EntitySystem.Persistence;
 using UnityEngine;
+using UnityEngine.Profiling;
 using UnityModManagerNet;
 
 namespace PerformanceImprove.LoadCleanup
@@ -24,6 +26,10 @@ namespace PerformanceImprove.LoadCleanup
     {
         private const string Owner = "PerformanceImprove.LoadCleanup";
         internal const int SaveLoadSkipMinimumMemoryMb = 12000;
+        internal const int SmartUnloadMinimumMemoryMb = 16000;
+        internal const long SmartUnloadMaxReservedMb = 4096;
+        internal const long SmartUnloadMaxMonoHeapMb = 3072;
+        internal const int SmartUnloadMaxConsecutiveSkips = 3;
         private static readonly Type[] LoadAreaSignature =
         {
             typeof(BlueprintArea), typeof(BlueprintAreaEnterPoint), typeof(AutoSaveMode),
@@ -35,9 +41,13 @@ namespace PerformanceImprove.LoadCleanup
         private static bool enabled;
         private static volatile bool skipNormalSecond = true;
         private static volatile bool skipSaveLoadFirst;
+        private static volatile bool deferAreaAssetUnload;
+        private static int consecutiveSmartSkips;
         private static Type cleanupIteratorType;
         internal static long Skipped;
         internal static long SkippedSaveLoad;
+        internal static long SkippedSmartArea;
+        internal static int ConsecutiveSmartSkips => consecutiveSmartSkips;
 
         internal static bool Initialize(UnityModManager.ModEntry modEntry)
         {
@@ -73,12 +83,27 @@ namespace PerformanceImprove.LoadCleanup
                 TextureBurst.RuntimeOn = true;
                 SaveUpgrade.RuntimeOn = true;
                 LegacyEnchantmentTolerance.RuntimeOn = true;
+                FastReflectionBake.RuntimeOn = true;
+                LazyPlaceholderLevelUp.RuntimeOn = true;
+                StartupModOptimizer.RuntimeOn = true;
+                SelectionOvertipFix.RuntimeOn = true;
+                DeadCorpseCleanup.RuntimeOn = true;
                 if (!TextureBurst.Initialize(entry, TextureBurst.Enabled, TextureBurst.Burst))
                     entry?.Logger.Log("Texture wait burst could not be installed; cleanup skip keeps working.");
                 if (!SaveUpgrade.Initialize(entry, SaveUpgrade.Enabled))
                     entry?.Logger.Log("Save-upgrade fast path could not be installed; other features keep working.");
                 if (!LegacyEnchantmentTolerance.Initialize(entry, LegacyEnchantmentTolerance.Enabled))
                     entry?.Logger.Log("Legacy enchantment tolerance could not be installed; other features keep working.");
+                if (!FastReflectionBake.Initialize(entry, FastReflectionBake.Enabled))
+                    entry?.Logger.Log("Reflection probe acceleration could not be installed; other features keep working.");
+                if (!LazyPlaceholderLevelUp.Initialize(entry, LazyPlaceholderLevelUp.Enabled))
+                    entry?.Logger.Log("Lazy placeholder level-up could not be installed; other features keep working.");
+                if (!StartupModOptimizer.Initialize(entry, StartupModOptimizer.DeferCnpEnabled, StartupModOptimizer.FastCodexEnabled))
+                    entry?.Logger.Log("Startup mod optimizer could not be installed; other features keep working.");
+                if (!SelectionOvertipFix.Initialize(entry, SelectionOvertipFix.Enabled))
+                    entry?.Logger.Log("Selection/overtip fix could not be installed; other features keep working.");
+                if (!DeadCorpseCleanup.Initialize(entry, DeadCorpseCleanup.Enabled))
+                    entry?.Logger.Log("Dead corpse cleanup could not be installed; other features keep working.");
                 entry?.Logger.Log("Area-load cleanup skip controller installed (normal duplicate skip=" + skipNormalSecond
                     + ", save-load first pass only on >= " + SaveLoadSkipMinimumMemoryMb + " MB).");
                 return true;
@@ -99,7 +124,16 @@ namespace PerformanceImprove.LoadCleanup
             TextureBurst.RuntimeOn = value;
             SaveUpgrade.RuntimeOn = value;
             LegacyEnchantmentTolerance.RuntimeOn = value;
-            if (!value) State.End();
+            FastReflectionBake.Toggle(value);
+            LazyPlaceholderLevelUp.Toggle(value);
+            StartupModOptimizer.Toggle(value);
+            SelectionOvertipFix.Toggle(value);
+            DeadCorpseCleanup.Toggle(value);
+            if (!value)
+            {
+                consecutiveSmartSkips = 0;
+                State.End();
+            }
             return true;
         }
 
@@ -118,10 +152,68 @@ namespace PerformanceImprove.LoadCleanup
             return LegacyEnchantmentTolerance.Configure(enabled);
         }
 
+        internal static bool ConfigureReflectionBake(bool enabled)
+        {
+            return FastReflectionBake.Configure(enabled);
+        }
+
+        internal static bool ConfigureLazyPlaceholderLevelUp(bool enabled)
+        {
+            return LazyPlaceholderLevelUp.Configure(enabled);
+        }
+
+        internal static void ConfigureStartupModOpts(bool deferCnp, bool fastCodex)
+        {
+            StartupModOptimizer.Configure(deferCnp, fastCodex);
+        }
+
+        internal static bool ConfigureSelectionOvertipFix(bool enabled)
+        {
+            return SelectionOvertipFix.Configure(enabled);
+        }
+
+        internal static bool ConfigureDeadCorpseCleanup(bool enabled)
+        {
+            return DeadCorpseCleanup.Configure(enabled);
+        }
+
+        internal static bool ConfigureSmartAssetUnload(bool enabled)
+        {
+            deferAreaAssetUnload = enabled;
+            if (!enabled) consecutiveSmartSkips = 0;
+            return enabled && SafeReadSystemMemoryMb() >= SmartUnloadMinimumMemoryMb;
+        }
+
+        internal static void Tick()
+        {
+            FastReflectionBake.Tick();
+        }
+
         internal static long PumpedTextures => TextureBurst.Pumped;
         internal static long SkippedUpgradeFiles => SaveUpgrade.SkippedFiles;
         internal static long SkippedUpgradeMegabytes => SaveUpgrade.SkippedChars / (1024 * 1024);
         internal static long SuppressedLegacyEnchantments => LegacyEnchantmentTolerance.Suppressed;
+        internal static long AcceleratedReflectionBakes => FastReflectionBake.AcceleratedBakes;
+        internal static long DeferredPlaceholderUnits => LazyPlaceholderLevelUp.DeferredUnits;
+        internal static long DeferredPlaceholderHidden => LazyPlaceholderLevelUp.DeferredHidden;
+        internal static long DeferredPlaceholderDead => LazyPlaceholderLevelUp.DeferredDead;
+        internal static long DeferredPlaceholderHub => LazyPlaceholderLevelUp.DeferredHub;
+        internal static long MaterializedPlaceholderUnits => LazyPlaceholderLevelUp.MaterializedUnits;
+        internal static long LazyPlaceholderFaults => LazyPlaceholderLevelUp.Faults;
+        internal static bool CnpPatched => StartupModOptimizer.CnpPatched;
+        internal static bool CnpDeferred => StartupModOptimizer.CnpDeferred;
+        internal static bool CnpMaterialized => StartupModOptimizer.CnpMaterialized;
+        internal static long CnpMaterializeMs => StartupModOptimizer.CnpMaterializeMs;
+        internal static bool CodexPatched => StartupModOptimizer.CodexPatched;
+        internal static long CodexLoadedBlueprints => StartupModOptimizer.CodexLoadedBlueprints;
+        internal static long CodexLoadMs => StartupModOptimizer.CodexLoadMs;
+        internal static long CodexFastAdds => StartupModOptimizer.CodexFastAdds;
+        internal static long SkippedRedundantSelects => SelectionOvertipFix.SkippedRedundantSelects;
+        internal static long SkippedInactiveOvertips => SelectionOvertipFix.SkippedInactiveOvertips;
+        internal static long KilledTweenBatches => SelectionOvertipFix.KilledTweenBatches;
+        internal static long RemovedDeadCorpses => DeadCorpseCleanup.RemovedCorpses;
+        internal static long KeptSpecialCorpses => DeadCorpseCleanup.KeptSpecialCorpses;
+        internal static long CleanedDeadCorpseAreas => DeadCorpseCleanup.CleanedAreas;
 
         internal static void ConfigureNormalSkip(bool skipNormalDuplicate)
         {
@@ -140,32 +232,109 @@ namespace PerformanceImprove.LoadCleanup
             return configured && systemMemoryMb >= SaveLoadSkipMinimumMemoryMb;
         }
 
+        internal static bool ShouldDeferNormalFirstUnload(
+            bool configured,
+            bool skipNormalSecond,
+            bool forceUnload,
+            bool targetIsGlobalMap,
+            int systemMemoryMb,
+            long unityReservedMb,
+            long monoHeapMb,
+            int consecutiveSkips) =>
+            configured && skipNormalSecond && !forceUnload && !targetIsGlobalMap &&
+            systemMemoryMb >= SmartUnloadMinimumMemoryMb &&
+            unityReservedMb >= 0 && unityReservedMb < SmartUnloadMaxReservedMb &&
+            monoHeapMb >= 0 && monoHeapMb < SmartUnloadMaxMonoHeapMb &&
+            consecutiveSkips < SmartUnloadMaxConsecutiveSkips;
+
         internal static bool Unload()
         {
             enabled = false;
             TextureBurst.Unload();
             SaveUpgrade.Unload();
             LegacyEnchantmentTolerance.Unload();
+            FastReflectionBake.Unload();
+            LazyPlaceholderLevelUp.Unload();
+            StartupModOptimizer.Unload();
+            SelectionOvertipFix.Unload();
+            DeadCorpseCleanup.Unload();
+            consecutiveSmartSkips = 0;
             State.End();
             harmony?.UnpatchAll(Owner);
             harmony = null;
             return true;
         }
 
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static int ReadUnitySystemMemoryMb() => SystemInfo.systemMemorySize;
+
+        private static int SafeReadSystemMemoryMb()
+        {
+            try { return ReadUnitySystemMemoryMb(); }
+            catch { return -1; }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void ReadUnityProfilerMemoryMb(out long reservedMb, out long monoMb)
+        {
+            reservedMb = Profiler.GetTotalReservedMemoryLong() / (1024L * 1024L);
+            monoMb = Profiler.GetMonoHeapSizeLong() / (1024L * 1024L);
+        }
+
+        private static void SafeReadMemoryMb(out long reservedMb, out long monoMb)
+        {
+            try
+            {
+                ReadUnityProfilerMemoryMb(out reservedMb, out monoMb);
+            }
+            catch
+            {
+                reservedMb = -1;
+                monoMb = -1;
+            }
+        }
+
         private static void LoadAreaPrefix(object[] __args)
         {
             if (!enabled)
             {
+                DeadCorpseCleanup.ClearPending();
                 State.End();
                 return;
             }
-            // Parameter 4 is [CanBeNull] SaveInfo. A non-null value means SaveManager.LoadRoutine
-            // runs between the two cleanup calls.
+            // Args: 0=BlueprintArea, 3=bool forceUnload, 4=[CanBeNull] SaveInfo.
+            BlueprintArea targetArea = __args != null && __args.Length > 0 ? __args[0] as BlueprintArea : null;
+            bool forceUnload = __args != null && __args.Length > 3 && __args[3] is bool f && f;
             SaveInfo saveInfo = __args != null && __args.Length > 4 ? __args[4] as SaveInfo : null;
+
+            DeadCorpseCleanup.OnLoadArea(targetArea, saveInfo);
+
             bool isNormal = saveInfo == null;
-            bool skipNormal = isNormal && skipNormalSecond;
-            bool skipFirst = !isNormal && ShouldSkipSaveLoadCleanup(skipSaveLoadFirst, SystemInfo.systemMemorySize);
-            State.Begin(skipNormal, skipFirst);
+            bool skipSecond = isNormal && skipNormalSecond;
+            bool smartFirst = false;
+            bool skipFirst = false;
+
+            if (isNormal && deferAreaAssetUnload && skipSecond && !forceUnload && !(targetArea != null && targetArea.IsGlobalMap))
+            {
+                SafeReadMemoryMb(out long reservedMb, out long monoMb);
+                int sysMb = SafeReadSystemMemoryMb();
+                smartFirst = ShouldDeferNormalFirstUnload(
+                    deferAreaAssetUnload,
+                    skipNormalSecond,
+                    forceUnload,
+                    false,
+                    sysMb,
+                    reservedMb,
+                    monoMb,
+                    consecutiveSmartSkips);
+                skipFirst = smartFirst;
+            }
+            else if (!isNormal && skipSaveLoadFirst)
+            {
+                skipFirst = ShouldSkipSaveLoadCleanup(skipSaveLoadFirst, SafeReadSystemMemoryMb());
+            }
+
+            State.BeginPasses(skipFirst, skipSecond, smartFirst);
         }
 
         // Void finalizer guarantees State resets even if Game.LoadArea throws.
@@ -197,14 +366,33 @@ namespace PerformanceImprove.LoadCleanup
         {
             if (!enabled || process == null) return;
             if (!IsCleanupProcess(process.GetType())) return;
-            if (!State.ShouldSkip()) return;
-            bool saveLoad = State.SkippedIndex == 1;
-            if (saveLoad) SkippedSaveLoad++; else Skipped++;
+            if (!State.ShouldSkip())
+            {
+                consecutiveSmartSkips = 0;
+                return;
+            }
+            bool smartFirst = State.SkippedSmartFirst;
+            bool saveLoad = !smartFirst && State.SkippedIndex == 1;
+            if (smartFirst)
+            {
+                SkippedSmartArea++;
+                consecutiveSmartSkips++;
+            }
+            else if (saveLoad)
+            {
+                SkippedSaveLoad++;
+            }
+            else
+            {
+                Skipped++;
+            }
             try
             {
-                entry?.Logger.Log("Skipped a redundant UnloadUnusedAssets via StartLoadingProcess ("
-                    + (saveLoad ? "save-load first pass" : "normal transition second pass")
-                    + ", total " + (Skipped + SkippedSaveLoad) + ").");
+                string kind = smartFirst
+                    ? "smart large-RAM pass 1 (streak " + consecutiveSmartSkips + "/" + SmartUnloadMaxConsecutiveSkips + ")"
+                    : (saveLoad ? "save-load first pass" : "normal transition second pass");
+                entry?.Logger.Log("Skipped UnloadUnusedAssets via StartLoadingProcess (" + kind +
+                    ", total " + (Skipped + SkippedSaveLoad + SkippedSmartArea) + ").");
             }
             catch { }
             process = Empty();
@@ -224,16 +412,27 @@ namespace PerformanceImprove.LoadCleanup
     {
         private static bool tracking;
         private static int calls;
-        private static int skipIndex;
+        private static bool skipPass1;
+        private static bool skipPass2;
+        private static bool smartFirst;
 
         internal static int SkippedIndex { get; private set; }
+        internal static bool SkippedSmartFirst { get; private set; }
 
-        internal static void Begin(bool isNormal, bool skipFirstOnSave)
+        internal static void BeginPasses(bool skipFirst, bool skipSecond, bool firstIsSmartArea = false)
         {
             tracking = true;
             calls = 0;
-            skipIndex = isNormal ? 2 : (skipFirstOnSave ? 1 : 0);
+            skipPass1 = skipFirst;
+            skipPass2 = skipSecond;
+            smartFirst = firstIsSmartArea && skipFirst;
             SkippedIndex = 0;
+            SkippedSmartFirst = false;
+        }
+
+        internal static void Begin(bool isNormal, bool skipFirstOnSave)
+        {
+            BeginPasses(!isNormal && skipFirstOnSave, isNormal, firstIsSmartArea: false);
         }
 
         internal static void Begin(bool isNormal)
@@ -245,19 +444,30 @@ namespace PerformanceImprove.LoadCleanup
         {
             tracking = false;
             calls = 0;
-            skipIndex = 0;
+            skipPass1 = false;
+            skipPass2 = false;
+            smartFirst = false;
             SkippedIndex = 0;
+            SkippedSmartFirst = false;
         }
-
-
 
         internal static bool ShouldSkip()
         {
-            if (!tracking || skipIndex == 0) return false;
+            if (!tracking) return false;
             calls++;
-            if (calls != skipIndex) return false;
-            SkippedIndex = calls;
-            return true;
+            if (calls == 1 && skipPass1)
+            {
+                SkippedIndex = 1;
+                SkippedSmartFirst = smartFirst;
+                return true;
+            }
+            if (calls == 2 && skipPass2)
+            {
+                SkippedIndex = 2;
+                SkippedSmartFirst = false;
+                return true;
+            }
+            return false;
         }
     }
 }

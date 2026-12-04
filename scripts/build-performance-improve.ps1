@@ -5,7 +5,7 @@ $env:NUGET_PACKAGES = 'E:\Program\Caches\NuGet\packages'
 $env:NUGET_HTTP_CACHE_PATH = 'E:\Program\Caches\NuGet\http'
 $env:DOTNET_CLI_HOME = 'E:\Program\Development\dotnet-home'
 $env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
-foreach ($CheckName in @('WrathLifecycleFix.Checks', 'WrathDeferredNpcViews.Checks', 'PerformanceImprove.Checks', 'PerformanceImprove.MerchantChecks', 'PerformanceImprove.DiagnosticsChecks', 'PerformanceImprove.LoadChecks')) {
+foreach ($CheckName in @('WrathLifecycleFix.Checks', 'WrathDeferredNpcViews.Checks', 'PerformanceImprove.Checks', 'PerformanceImprove.MerchantChecks', 'PerformanceImprove.DiagnosticsChecks', 'PerformanceImprove.LoadChecks', 'PerformanceImprove.GcChecks')) {
     $Project = Join-Path $Workspace "tests\$CheckName\$CheckName.csproj"
     & dotnet build $Project -c Release --nologo -p:UsePerformanceImprove=true
     if ($LASTEXITCODE -ne 0) { throw "$CheckName build failed" }
@@ -15,6 +15,7 @@ foreach ($CheckName in @('WrathLifecycleFix.Checks', 'WrathDeferredNpcViews.Chec
     if ($LASTEXITCODE -ne 0) { throw "$CheckName failed" }
 }
 $Package = Join-Path $Workspace 'dist\PerformanceImprove'
+if (Test-Path -LiteralPath $Package) { Remove-Item -LiteralPath $Package -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $Package | Out-Null
 Copy-Item -LiteralPath (Join-Path $Workspace 'src\PerformanceImprove\bin\Release\net481\PerformanceImprove.dll') -Destination $Package
 Copy-Item -LiteralPath (Join-Path $Workspace 'src\PerformanceImprove\Info.json') -Destination $Package

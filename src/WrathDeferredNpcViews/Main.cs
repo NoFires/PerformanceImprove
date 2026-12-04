@@ -2,23 +2,28 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Reflection;
 using HarmonyLib;
 using Kingmaker;
 using Kingmaker.AreaLogic.Cutscenes;
+using Kingmaker.AreaLogic.Cutscenes.Commands;
 using Kingmaker.Blueprints;
 using Kingmaker.Blueprints.Area;
 using Kingmaker.Blueprints.Root;
 using Kingmaker.Controllers;
 using Kingmaker.Controllers.Dialog;
+using Kingmaker.Designers.EventConditionActionSystem.NamedParameters;
 using Kingmaker.ElementsSystem;
 using Kingmaker.EntitySystem;
 using Kingmaker.EntitySystem.Entities;
 using Kingmaker.EntitySystem.Persistence;
 using Kingmaker.EntitySystem.Persistence.Scenes;
 using Kingmaker.GameModes;
+using Kingmaker.Localization;
+using Kingmaker.Localization.Shared;
 using Kingmaker.QA;
 using Kingmaker.ResourceManagement;
 using Kingmaker.UnitLogic.Parts;
@@ -26,6 +31,8 @@ using Kingmaker.UnitLogic.Commands.Base;
 using Kingmaker.Utility;
 using Kingmaker.View;
 using Kingmaker.View.Spawners;
+using Kingmaker.Visual.CharacterSystem;
+using Owlcat.Runtime.Core.Utils.Locator;
 using UnityEngine;
 using UnityModManagerNet;
 using WrathLifecycleFix;
@@ -38,6 +45,8 @@ namespace WrathDeferredNpcViews
         public bool ProfileOnly;
         public bool AllNonPartyNpcs = true;
         public float PrewarmRadius = 45;
+        public bool DeferPlaceholders = false;
+        public bool AllPeacefulAreas = false;
         public override void Save(UnityModManager.ModEntry entry) => Save(this, entry);
     }
 
@@ -53,6 +62,18 @@ namespace WrathDeferredNpcViews
         private static readonly FieldInfo dummyFlag = AccessTools.Field(typeof(UnitEntityData), "<HasDummyView>k__BackingField");
         private static readonly FieldInfo sleepExtra = AccessTools.Field(typeof(SpawnerOptimizedUnit), "m_SleepWhenFarAway");
         private static readonly FieldInfo interactions = AccessTools.Field(typeof(UnitPartInteractions), "m_Interactions");
+        private static readonly FieldInfo phBlueprint = AccessTools.Field(typeof(UnitPlaceholderEntityData), "m_Blueprint");
+        private static readonly FieldInfo phIsInGame = AccessTools.Field(typeof(UnitPlaceholderEntityData), "m_IsInGame");
+        private static readonly FieldInfo phIsFinallyDead = AccessTools.Field(typeof(UnitPlaceholderEntityData), "m_IsFinallyDead");
+        private static readonly FieldInfo phIsOptimizedHide = AccessTools.Field(typeof(UnitPlaceholderEntityData), "m_IsOptimizedHide");
+        private static readonly FieldInfo phVendorTable = AccessTools.Field(typeof(UnitPlaceholderEntityData), "m_VendorTable");
+        private static readonly FieldInfo phFaction = AccessTools.Field(typeof(UnitPlaceholderEntityData), "m_Faction");
+        private static readonly FieldInfo phDollData = AccessTools.Field(typeof(UnitPlaceholderEntityData), "m_DollData");
+        private static readonly FieldInfo phRagdoll = AccessTools.Field(typeof(UnitPlaceholderEntityData), "m_Ragdoll");
+        private static readonly FieldInfo phDismemberment = AccessTools.Field(typeof(UnitPlaceholderEntityData), "m_Dismemberment");
+        private static readonly FieldInfo phRoaming = AccessTools.Field(typeof(UnitPlaceholderEntityData), "m_Roaming");
+        private static MethodInfo dxtGetInstance;
+        private static PropertyInfo dxtRequestsProp;
         private static bool enabled, session, barrier, createPatched, spawnPatched;
         private static Type afterSceneIteratorType;
         private static int bypass, generation;
@@ -89,8 +110,18 @@ namespace WrathDeferredNpcViews
             {
                 if (!GameCompatibility.Matches(typeof(UnitEntityData).Assembly.Location))
                     throw new InvalidOperationException("Unsupported Assembly-CSharp hash");
-                if (dummyFlag?.FieldType != typeof(bool) || sleepExtra?.FieldType != typeof(bool) || interactions == null)
-                    throw new InvalidOperationException("Unsupported dummy/spawner/interaction fields");
+                if (dummyFlag?.FieldType != typeof(bool) || sleepExtra?.FieldType != typeof(bool) || interactions == null ||
+                    phBlueprint == null || phIsInGame == null || phIsFinallyDead == null || phIsOptimizedHide == null ||
+                    phVendorTable == null || phFaction == null || phDollData == null || phRagdoll == null || phDismemberment == null ||
+                    phRoaming == null)
+                    throw new InvalidOperationException("Unsupported dummy/spawner/interaction/placeholder fields");
+                try
+                {
+                    Type dxtType = AccessTools.TypeByName("Owlcat.Runtime.Visual.Dxt.DxtCompressorService");
+                    dxtGetInstance = dxtType == null ? null : typeof(Services).GetMethod("GetInstance", Type.EmptyTypes)?.MakeGenericMethod(dxtType);
+                    dxtRequestsProp = dxtType == null ? null : AccessTools.Property(dxtType, "RequestsCount");
+                }
+                catch { dxtGetInstance = null; dxtRequestsProp = null; }
                 settings = providedSettings ?? UnityModManager.ModSettings.Load<Settings>(entry);
                 if (float.IsNaN(settings.PrewarmRadius) || float.IsInfinity(settings.PrewarmRadius)) settings.PrewarmRadius = 45;
                 settings.PrewarmRadius = Mathf.Clamp(settings.PrewarmRadius, 25, 100);
@@ -130,12 +161,16 @@ namespace WrathDeferredNpcViews
             if (!createPatched || !spawnPatched) throw new InvalidOperationException("Resource request IL did not match; no deferral installed");
             Patch(AccessTools.Method(typeof(SceneLoader), "LoadAreaCoroutine"), prefix: nameof(BeginArea));
             Patch(AccessTools.Method(typeof(UnitSpawner), "SpawnUnit"), prefix: nameof(EnterSpawner), finalizer: nameof(ExitSpawner));
+            Patch(AccessTools.Method(typeof(UnitPlaceholderEntityData), "BecomeUnit", Type.EmptyTypes), prefix: nameof(EnterPlaceholder), finalizer: nameof(ExitPlaceholder));
             Patch(AccessTools.Constructor(typeof(UnitEntityData), new[] { typeof(UnitEntityView) }), postfix: nameof(Constructed));
             Patch(AccessTools.Method(typeof(UnitEntityData), "UpdateHasDummyView"), prefix: nameof(KeepDeferred));
             Patch(AccessTools.Method(typeof(UnitEvaluator), "HandleGetValue"), prefix: nameof(Evaluated));
             Patch(AccessTools.Method(typeof(Evaluator<UnitEntityData>), "TryGetValue"), postfix: nameof(TryEvaluated));
             Patch(AccessTools.Method(typeof(CutsceneControlledUnit), "MarkUnit"), prefix: nameof(ActorNeeded));
-            Patch(AccessTools.Method(typeof(CutscenePlayerData), "Start"), prefix: nameof(ScriptBarrier));
+            Patch(AccessTools.Method(typeof(CommandEquipItemsTemporally), "OnTurnOn", new[] { typeof(CutscenePlayerData) }), prefix: nameof(CutsceneEquipNeeded));
+            Patch(AccessTools.Method(typeof(CommandEquipItemsTemporally), "OnTurnOff", new[] { typeof(CutscenePlayerData) }), prefix: nameof(CutsceneEquipNeeded));
+            Patch(AccessTools.Method(typeof(CommandCrossfadeToIdle), "OnRun", new[] { typeof(CutscenePlayerData), typeof(bool) }), prefix: nameof(CutsceneCrossfadeNeeded));
+            Patch(AccessTools.Method(typeof(CutscenePlayerData), "Start"), postfix: nameof(CutsceneStarted));
             Patch(AccessTools.Method(typeof(DialogController), "StartDialog"), prefix: nameof(ScriptBarrier));
             Patch(AccessTools.Method(typeof(Game), "StartMode"), prefix: nameof(ModeStarting));
             Patch(AccessTools.Method(typeof(UnitEntityData), "JoinCombat"), prefix: nameof(ScriptBarrier));
@@ -180,8 +215,9 @@ namespace WrathDeferredNpcViews
         public static void SpawnEnd(long __state) { spawnCalls++; spawnTicks += Stopwatch.GetTimestamp() - __state; }
 
         private static bool Loading => LoadingProcess.Instance != null && LoadingProcess.Instance.IsLoadingInProcess;
+        private static bool AreaChapterOk(int chapter) => settings.AllPeacefulAreas || Policy.KnownChapter(chapter);
         private static bool CanDefer => enabled && session && !barrier && !settings.ProfileOnly && bypass == 0 && Loading &&
-            Game.Instance?.Player != null && Policy.KnownChapter(Game.Instance.Player.Chapter) && !Game.Instance.Player.IsInCombat &&
+            Game.Instance?.Player != null && AreaChapterOk(Game.Instance.Player.Chapter) && !Game.Instance.Player.IsInCombat &&
             BuildModeUtility.Data?.DisableUnitOptimization != true;
         private static string Area => Game.Instance?.CurrentlyLoadedArea?.AssetGuid.ToString();
         private static string Dummy => BlueprintRoot.Instance.OptimizationDummyUnit.AssetId;
@@ -189,22 +225,57 @@ namespace WrathDeferredNpcViews
         public static void BeginArea(BlueprintArea area)
         {
             work = new WeakWorkSet<UnitEntityData>(Capacity);
-            session = area != null && string.Equals(area.AssetGuid.ToString(), Policy.AreaId, StringComparison.OrdinalIgnoreCase);
+            int chapter = Game.Instance?.Player?.Chapter ?? 0;
+            session = area != null && Policy.AllowedArea(area.AssetGuid.ToString(), area.HideParty, chapter, settings.AllPeacefulAreas);
             barrier = false; nextScan = 0; nextRetry = 0;
             generation++;
-            Log(session ? "begin_drezen" : "begin_other_area");
+            Log(session ? ("begin_session:" + (area.name ?? area.AssetGuid.ToString())) : "begin_other_area");
         }
         public static void ResetSession() { session = false; barrier = true; generation++; work = new WeakWorkSet<UnitEntityData>(Capacity); }
+
+        private static bool IsBlueprintNonHostile(BlueprintUnit bp, BlueprintFaction factionOverride)
+        {
+            if (bp == null) return false;
+            BlueprintFaction fac = factionOverride ?? bp.Faction;
+            BlueprintFaction playerFac = Game.Instance?.BlueprintRoot?.PlayerFaction;
+            bool hasFac = fac != null;
+            bool attacksPlayer = playerFac != null && hasFac && fac.AttackFactions.Contains(playerFac);
+            bool unitAttacksPlayer = playerFac != null && bp.Faction != null && bp.AttackFactions.Contains(playerFac);
+            return Policy.IsNonHostileFaction(
+                hasFac,
+                hasFac && fac.IsDirectlyControllable,
+                playerFac != null && ReferenceEquals(fac, playerFac),
+                hasFac && fac.AlwaysEnemy,
+                hasFac && fac.EnemyForEveryone,
+                attacksPlayer,
+                unitAttacksPlayer);
+        }
 
         private static bool Safe(UnitEntityData unit, bool requireExtra = true)
         {
             if (unit == null || unit.IsDisposed || unit.Destroyed || unit.DestroyMark || unit.HoldingState == null ||
-                unit.HoldingState == Game.Instance.Player.CrossSceneState || !Policy.Allowed(Area, unit.Blueprint?.AssetGuid.ToString(), settings.AllNonPartyNpcs) ||
-                (!settings.AllNonPartyNpcs && requireExtra && !unit.IsExtra) || !unit.IsInGame || unit.IsPlayerFaction || unit.IsDirectlyControllable || unit.IsInCombat ||
-                unit.State.IsDead || unit.State.IsFinallyDead || (bool)unit.Sleepless || unit.CutsceneControlledUnit != null ||
+                unit.HoldingState == Game.Instance.Player.CrossSceneState || !unit.IsInGame || unit.IsPlayerFaction ||
+                unit.IsDirectlyControllable || unit.IsInCombat || unit.State.IsDead || unit.State.IsFinallyDead ||
+                (bool)unit.Sleepless || HasBlockingCutscene(unit) ||
                 unit.Get<UnitPartCompanion>() != null || unit.Get<UnitPartPet>() != null || unit.Get<UnitPartPetMaster>() != null ||
                 unit.Get<UnitPartDollData>() != null || unit.GetActivePolymorph().Component != null ||
-                unit.SavedRagdoll != null || unit.SavedDismemberment != null || !unit.Commands.Empty)
+                unit.SavedRagdoll != null || unit.SavedDismemberment != null || unit.Get<UnitPartRoaming>() != null || !unit.Commands.Empty)
+                return false;
+            if (settings.AllPeacefulAreas)
+            {
+                string bpGuid = unit.Blueprint?.AssetGuid.ToString();
+                if (!Guid.TryParseExact(bpGuid, "N", out var parsed) || parsed == Guid.Empty) return false;
+                if (unit.Descriptor.IsEssentialForGame || unit.Get<UnitPartVendor>() != null || unit.Get<UnitPartOptimizeWhenHidden>() == null)
+                    return false;
+                if (!IsBlueprintNonHostile(unit.Blueprint, unit.Faction) || unit.IsPlayersEnemy)
+                    return false;
+                BlueprintFaction playerFac = Game.Instance?.BlueprintRoot?.PlayerFaction;
+                if (playerFac != null && unit.AttackFactions.Contains(playerFac))
+                    return false;
+                return true;
+            }
+            if (!Policy.Allowed(Area, unit.Blueprint?.AssetGuid.ToString(), settings.AllNonPartyNpcs) ||
+                (!settings.AllNonPartyNpcs && requireExtra && !unit.IsExtra))
                 return false;
             if (settings.AllNonPartyNpcs) return true;
             if (!unit.Faction.Peaceful) return false;
@@ -233,13 +304,58 @@ namespace WrathDeferredNpcViews
                 if (!CanDefer) return;
                 scope.Blueprint = __instance.Blueprint;
                 var optimization = __instance.GetComponent<SpawnerOptimizedUnit>();
-                scope.Eligible = CanDefer && Policy.Allowed(Area, scope.Blueprint?.AssetGuid.ToString(), settings.AllNonPartyNpcs) &&
-                    scope.Blueprint?.Faction != null && !scope.Blueprint.Faction.IsDirectlyControllable &&
-                    (settings.AllNonPartyNpcs || (optimization != null && scope.Blueprint.Faction.Peaceful && (bool)sleepExtra.GetValue(optimization)));
+                if (settings.AllPeacefulAreas)
+                {
+                    string bpGuid = scope.Blueprint?.AssetGuid.ToString();
+                    scope.Eligible = Guid.TryParseExact(bpGuid, "N", out var parsed) && parsed != Guid.Empty &&
+                        optimization != null && optimization.SimplifyWhenHidden && !(scope.Blueprint?.IsCompanion == true) &&
+                        IsBlueprintNonHostile(scope.Blueprint, null) &&
+                        (settings.AllNonPartyNpcs || (scope.Blueprint.Faction.Peaceful && (bool)sleepExtra.GetValue(optimization)));
+                }
+                else
+                {
+                    scope.Eligible = Policy.Allowed(Area, scope.Blueprint?.AssetGuid.ToString(), settings.AllNonPartyNpcs) &&
+                        scope.Blueprint?.Faction != null && !scope.Blueprint.Faction.IsDirectlyControllable &&
+                        (settings.AllNonPartyNpcs || (optimization != null && scope.Blueprint.Faction.Peaceful && (bool)sleepExtra.GetValue(optimization)));
+                }
             }
             catch (Exception ex) { Fault("spawner_guard", ex); }
         }
-        public static void ExitSpawner(object __state)
+        public static void ExitSpawner(object __state) => PopSpawnScope(__state);
+
+        public static void EnterPlaceholder(UnitPlaceholderEntityData __instance, out object __state)
+        {
+            var scope = new SpawnScope { Parent = spawn };
+            __state = scope;
+            spawn = scope;
+            try
+            {
+                if (!CanDefer || !settings.DeferPlaceholders || __instance == null) return;
+                BlueprintUnit bp = phBlueprint.GetValue(__instance) as BlueprintUnit;
+                BlueprintFaction facOverride = phFaction.GetValue(__instance) as BlueprintFaction;
+                bool isDrezen = string.Equals(Area, Policy.AreaId, StringComparison.OrdinalIgnoreCase);
+                scope.Blueprint = bp;
+                scope.Eligible = Policy.EligiblePlaceholderView(
+                    settings.DeferPlaceholders,
+                    settings.AllPeacefulAreas,
+                    isDrezen,
+                    (bool)phIsInGame.GetValue(__instance),
+                    (bool)phIsFinallyDead.GetValue(__instance),
+                    (bool)phIsOptimizedHide.GetValue(__instance),
+                    phVendorTable.GetValue(__instance) != null,
+                    phDollData.GetValue(__instance) != null,
+                    phRagdoll.GetValue(__instance) != null,
+                    phDismemberment.GetValue(__instance) != null,
+                    bp != null,
+                    bp?.IsCompanion == true,
+                    IsBlueprintNonHostile(bp, facOverride),
+                    phRoaming.GetValue(__instance) != null);
+            }
+            catch (Exception ex) { Fault("placeholder_guard", ex); }
+        }
+        public static void ExitPlaceholder(object __state) => PopSpawnScope(__state);
+
+        private static void PopSpawnScope(object __state)
         {
             var scope = (SpawnScope)__state;
             spawn = scope.Parent;
@@ -274,14 +390,71 @@ namespace WrathDeferredNpcViews
             catch (Exception ex) { Fault("constructor", ex); }
         }
 
+        private static bool IsCutsceneBlocking(CutscenePlayerData data) =>
+            Policy.ShouldCutsceneRequireActor(
+                settings.DeferPlaceholders,
+                data != null,
+                data?.Cutscene != null,
+                data?.LockControls == true,
+                data?.Exclusive == true,
+                data?.Cutscene?.IsBackground == true);
+
+        private static bool HasBlockingCutscene(UnitEntityData unit)
+        {
+            if (unit?.CutsceneControlledUnit == null) return false;
+            if (!settings.DeferPlaceholders) return true;
+            CutscenePlayerView player = CutsceneControlledUnit.GetControllingPlayer(unit);
+            if (player == null) return false;
+            return IsCutsceneBlocking(player.PlayerData);
+        }
+
+        private static bool ShouldRestoreOnEvaluate()
+        {
+            CutscenePlayerData active = ContextData<NamedParametersContext.ContextData>.Current?.Context?.Cutscene;
+            bool inCutscene = active != null;
+            bool cutsceneBlocks = inCutscene && IsCutsceneBlocking(active);
+            return Policy.ShouldEvaluatorForceRestore(settings.DeferPlaceholders, Loading, inCutscene, cutsceneBlocks);
+        }
+
         public static bool KeepDeferred(UnitEntityData __instance) => !work.Contains(__instance);
-        public static void Evaluated(UnitEntityData value) => Require(value, "script_evaluator");
-        public static void TryEvaluated(bool __result, UnitEntityData value) { if (__result) Require(value, "try_evaluator"); }
-        public static void ActorNeeded(UnitEntityData unit) => Require(unit, "cutscene_actor");
+        public static void Evaluated(UnitEntityData value)
+        {
+            if (ShouldRestoreOnEvaluate()) Require(value, "script_evaluator");
+        }
+        public static void TryEvaluated(bool __result, UnitEntityData value)
+        {
+            if (__result && ShouldRestoreOnEvaluate()) Require(value, "try_evaluator");
+        }
+        public static void ActorNeeded(UnitEntityData unit, CutscenePlayerView player)
+        {
+            if (!settings.DeferPlaceholders || player == null || IsCutsceneBlocking(player.PlayerData))
+                Require(unit, "cutscene_actor");
+        }
+        public static void CutsceneEquipNeeded(CommandEquipItemsTemporally __instance)
+        {
+            if (__instance?.Unit != null && __instance.Unit.TryGetValue(out UnitEntityData unit))
+                Require(unit, "cutscene_equip");
+        }
+        public static void CutsceneCrossfadeNeeded(CommandCrossfadeToIdle __instance)
+        {
+            if (__instance?.Unit != null && __instance.Unit.TryGetValue(out UnitEntityData unit))
+                Require(unit, "cutscene_crossfade");
+        }
         public static void CommandNeeded(UnitEntityData executor) => Require(executor, "command_init");
         public static void CommandStarting(UnitCommand __instance) => Require(__instance.Executor, "command_start");
         public static void CombatUpdated(Player __instance) { if (__instance.IsInCombat) ScriptBarrier(); }
-        public static void ChapterChanging(int chapter) { if (!Policy.KnownChapter(chapter)) ScriptBarrier(); }
+        public static void ChapterChanging(int chapter) { if (!AreaChapterOk(chapter)) ScriptBarrier(); }
+        public static void CutsceneStarted(CutscenePlayerData __instance)
+        {
+            if (!enabled || !session) return;
+            if (Policy.ShouldCutsceneTripBarrier(
+                __instance != null,
+                __instance?.Cutscene != null,
+                __instance?.LockControls == true,
+                __instance?.Exclusive == true,
+                __instance?.Cutscene?.IsBackground == true))
+                ScriptBarrier();
+        }
         public static void ScriptBarrier() { if (enabled && session) { barrier = true; Flush("script_barrier"); } }
         public static void ModeStarting(GameModeType type)
         {
@@ -361,16 +534,48 @@ namespace WrathDeferredNpcViews
             return WarmupSequence.Append(original, () => enabled && session && startedGeneration == generation,
                 () =>
                 {
-                    try { return WarmOne(); }
+                    try
+                    {
+                        long startTicks = Stopwatch.GetTimestamp();
+                        long budgetTicks = Stopwatch.Frequency * 12 / 1000;
+                        int count = 0;
+                        bool warmedAny = false;
+                        while (count < 16 && WarmOne(true, out _) != Policy.WarmKind.None)
+                        {
+                            warmedAny = true;
+                            count++;
+                            if (Stopwatch.GetTimestamp() - startTicks >= budgetTicks) break;
+                        }
+                        return warmedAny;
+                    }
                     catch (Exception ex) { Fault("loading_warmup", ex); return false; }
                 }, () => Log("loading_warmup_finished"));
         }
 
-        private static bool WarmOne()
+        private static void GetPendingAtlasCounts(out int atlasPending, out int dxtPending)
         {
+            atlasPending = 0;
+            dxtPending = 0;
+            try
+            {
+                CharacterAtlasService atlas = Services.GetInstance<CharacterAtlasService>();
+                atlasPending = atlas?.RequestsCount ?? 0;
+                if (dxtGetInstance != null && dxtRequestsProp != null)
+                {
+                    object dxt = dxtGetInstance.Invoke(null, null);
+                    if (dxt != null && dxtRequestsProp.GetValue(dxt) is int count) dxtPending = count;
+                }
+            }
+            catch { }
+        }
+
+        private static Policy.WarmKind WarmOne(bool allowOffscreen, out bool skippedOffscreen)
+        {
+            skippedOffscreen = false;
             var camera = Game.Instance.UI?.GetCameraRig()?.Camera;
             var anchors = Game.Instance.State.Units.All.Where(u => u.IsDirectlyControllable && u.IsInGame && !u.IsDisposed).ToArray();
             UnitEntityData chosen = null;
+            Policy.WarmKind chosenKind = Policy.WarmKind.None;
             double best = double.PositiveInfinity;
             string reason = "proximity";
             foreach (var unit in work.Snapshot())
@@ -386,19 +591,35 @@ namespace WrathDeferredNpcViews
                     distance = Math.Min(distance, delta.x * delta.x + delta.z * delta.z);
                 }
                 bool inCamera = false;
+                bool inViewport = false;
                 if (camera != null)
                 {
                     var point = camera.WorldToViewportPoint(unit.Position + Vector3.up);
                     inCamera = point.z > 0 && point.x >= -0.4 && point.x <= 1.4 && point.y >= -0.4 && point.y <= 1.4;
+                    inViewport = point.z > 0 && point.x >= -0.05 && point.x <= 1.05 && point.y >= -0.05 && point.y <= 1.05;
                 }
-                bool urgent = barrier || !Safe(unit) || unit.IsInCombat || unit.CutsceneControlledUnit != null;
+                bool urgent = barrier || !Safe(unit) || unit.IsInCombat || HasBlockingCutscene(unit) || anchors.Length == 0 || camera == null;
                 if (Policy.NeedsFull(!urgent, anchors.Length != 0, camera != null, inCamera, distance, settings.PrewarmRadius))
                 {
-                    double priority = urgent ? -2 : inCamera ? -1 : distance;
-                    if (chosen == null || priority < best) { chosen = unit; best = priority; reason = urgent ? "state_changed" : "proximity"; }
+                    Policy.WarmKind candidateKind = urgent
+                        ? Policy.WarmKind.Urgent
+                        : inViewport ? Policy.WarmKind.Viewport : Policy.WarmKind.OffscreenPrewarm;
+                    if (candidateKind == Policy.WarmKind.OffscreenPrewarm && !allowOffscreen)
+                    {
+                        skippedOffscreen = true;
+                        continue;
+                    }
+                    double priority = urgent ? -3 : inViewport ? -2 : inCamera ? -1 : distance;
+                    if (chosen == null || priority < best)
+                    {
+                        chosen = unit;
+                        chosenKind = candidateKind;
+                        best = priority;
+                        reason = urgent ? "state_changed" : "proximity";
+                    }
                 }
             }
-            return chosen != null && Warm(chosen, reason);
+            return (chosen != null && Warm(chosen, reason)) ? chosenKind : Policy.WarmKind.None;
         }
 
         internal static void Update(UnityModManager.ModEntry _, float dt)
@@ -407,13 +628,15 @@ namespace WrathDeferredNpcViews
             try
             {
                 double now = clock.Elapsed.TotalSeconds;
-                if (!Policy.KnownChapter(Game.Instance.Player.Chapter) || Game.Instance.Player.IsInCombat) barrier = true;
+                if (!AreaChapterOk(Game.Instance.Player.Chapter) || Game.Instance.Player.IsInCombat) barrier = true;
                 if (now >= nextLog) { nextLog = now + 15; Log("snapshot"); }
                 // Initial loading keeps distant views deferred. Scripts above have synchronous escape paths.
                 if (Loading || now < nextScan || now < nextRetry) return;
-                nextScan = now + 0.1;
-                // At most one full model per rendered Update. A single instantiate cannot be preempted.
-                if (WarmOne()) nextScan = now;
+                float frameDt = Time.unscaledDeltaTime > 0f ? Time.unscaledDeltaTime : dt;
+                GetPendingAtlasCounts(out int atlasPending, out int dxtPending);
+                bool backpressure = Policy.ShouldDeferNonUrgentWarm(frameDt, atlasPending, dxtPending);
+                Policy.WarmKind warmedKind = WarmOne(!backpressure, out bool skippedOffscreen);
+                nextScan = now + Policy.NextIngameScanDelay(warmedKind, skippedOffscreen, frameDt);
             }
             catch (Exception ex) { Fault("update", ex); nextRetry = clock.Elapsed.TotalSeconds + 2; }
         }
@@ -428,20 +651,118 @@ namespace WrathDeferredNpcViews
         {
             if (!Toggle(e, false)) return false;
             afterSceneIteratorType = null;
+            dxtGetInstance = null;
+            dxtRequestsProp = null;
             harmony.UnpatchAll(patchOwner); csv?.Dispose(); return true;
         }
+        private static bool DetectChinese()
+        {
+            try
+            {
+                Locale current = LocalizationManager.CurrentLocale;
+                if (current != Locale.Sound) return current == Locale.zhCN;
+            }
+            catch { }
+            try
+            {
+                Locale? pack = LocalizationManager.CurrentPack?.Locale;
+                if (pack.HasValue && pack.Value != Locale.Sound) return pack.Value == Locale.zhCN;
+            }
+            catch { }
+            try
+            {
+                string ui = CultureInfo.CurrentUICulture?.Name;
+                if (!string.IsNullOrEmpty(ui))
+                    return ui.StartsWith("zh", StringComparison.OrdinalIgnoreCase);
+            }
+            catch { }
+            try
+            {
+                SystemLanguage sys = Application.systemLanguage;
+                return sys == SystemLanguage.Chinese || sys == SystemLanguage.ChineseSimplified || sys == SystemLanguage.ChineseTraditional;
+            }
+            catch { }
+            return false;
+        }
+
+        internal static void DrawProfileOnlyToggle(bool zh)
+        {
+            if (settings == null) return;
+            bool profile = GUILayout.Toggle(
+                settings.ProfileOnly,
+                zh
+                    ? "仅采集 NPC 统计，不延迟模型（关闭替身占位，用于基准对照）"
+                    : "Profile only (do not defer NPC models; benchmark baseline)");
+            if (profile != settings.ProfileOnly && (!profile || Flush("profile_only")))
+                settings.ProfileOnly = profile;
+        }
+
+        internal static void DrawOptionsGui(bool zh, bool includeProfileOnly, GUIStyle hintStyle = null, GUIStyle statusStyle = null)
+        {
+            if (settings == null) return;
+            GUIStyle resolvedHint = hintStyle ?? UnityEngine.GUI.skin.label;
+            GUIStyle resolvedStatus = statusStyle ?? UnityEngine.GUI.skin.label;
+
+            bool all = GUILayout.Toggle(
+                settings.AllNonPartyNpcs,
+                zh
+                    ? "覆盖所有非队友 NPC（关闭则仅限 4 种常见平民）"
+                    : "Include all non-party NPCs (otherwise 4 commoner types only)");
+            if (all != settings.AllNonPartyNpcs && Flush("scope_changed")) settings.AllNonPartyNpcs = all;
+
+            bool placeholders = GUILayout.Toggle(
+                settings.DeferPlaceholders,
+                zh
+                    ? "[实验] 延迟回城/二次加载时的占位 NPC 模型（BecomeUnit）"
+                    : "[Experimental] Defer returning placeholder NPC models (BecomeUnit)");
+            if (placeholders != settings.DeferPlaceholders && (placeholders || Flush("placeholder_scope"))) settings.DeferPlaceholders = placeholders;
+
+            bool allAreas = GUILayout.Toggle(
+                settings.AllPeacefulAreas,
+                zh
+                    ? "[实验] 推广至所有常规可玩区域（关闭则仅限眷泽城）"
+                    : "[Experimental] Generalize to all playable areas (otherwise Drezen only)");
+            if (allAreas != settings.AllPeacefulAreas && (allAreas || Flush("area_scope"))) settings.AllPeacefulAreas = allAreas;
+
+            if (includeProfileOnly) DrawProfileOnlyToggle(zh);
+
+            GUILayout.BeginHorizontal();
+            GUILayout.Label(
+                zh
+                    ? $"提前加载半径：{settings.PrewarmRadius:F0} 米"
+                    : $"Prewarm radius: {settings.PrewarmRadius:F0} m",
+                GUILayout.Width(190f));
+            float rawRadius = GUILayout.HorizontalSlider(settings.PrewarmRadius, 25f, 100f, GUILayout.Width(200f));
+            float snapped = Mathf.Round(rawRadius);
+            if (Math.Abs(snapped - settings.PrewarmRadius) >= 0.5f)
+                settings.PrewarmRadius = snapped;
+            GUILayout.EndHorizontal();
+
+            GUILayout.Label(
+                zh
+                    ? $"模型状态：已延迟 {deferred} | 已恢复 {warmed} | 待加载 {work.Snapshot().Count} | 失败 {failed}"
+                    : $"Model status: deferred {deferred} | restored {warmed} | pending {work.Snapshot().Count} | failures {failed}",
+                resolvedStatus);
+            GUILayout.Label(
+                zh
+                    ? "说明：队友、宠物与特殊模型始终保持原版加载；修改延迟范围将在下次切图生效。"
+                    : "Note: Party members, pets, and special models keep native loading; scope changes apply on next area load.",
+                resolvedHint);
+
+            if (GUILayout.Button(
+                zh
+                    ? "立即恢复全部模型（本次切图前暂停延迟）"
+                    : "Restore all models now (pause deferring until next area load)",
+                GUILayout.ExpandWidth(false)))
+            {
+                barrier = true;
+                Flush("manual_restore");
+            }
+        }
+
         internal static void GUI(UnityModManager.ModEntry _)
         {
-            GUILayout.Label("Experimental: regular Drezen NPC models. Story return map excluded. Applies on next area load.");
-            GUILayout.Label("Player units, pets and unsupported special models retain their original loading path.");
-            bool all = GUILayout.Toggle(settings.AllNonPartyNpcs, "All non-party NPCs (otherwise four commoner types only)");
-            if (all != settings.AllNonPartyNpcs && Flush("scope_changed")) settings.AllNonPartyNpcs = all;
-            bool profile = GUILayout.Toggle(settings.ProfileOnly, "Profile only (no deferred models)");
-            if (profile != settings.ProfileOnly && (!profile || Flush("profile_only"))) settings.ProfileOnly = profile;
-            GUILayout.Label("Prewarm radius: " + settings.PrewarmRadius.ToString("F0") + " m");
-            settings.PrewarmRadius = GUILayout.HorizontalSlider(settings.PrewarmRadius, 25, 100);
-            GUILayout.Label($"Deferred {deferred}, restored {warmed}, pending {work.Snapshot().Count}, failures {failed}");
-            if (GUILayout.Button("Restore all models and stop deferring until next area load")) { barrier = true; Flush("manual_restore"); }
+            DrawOptionsGui(DetectChinese(), includeProfileOnly: true);
         }
         private static void Fault(string reason, Exception ex)
         {

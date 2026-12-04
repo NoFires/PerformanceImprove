@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFramework>net481</TargetFramework><LangVersion>latest</LangVersion><Version>0.5.4</Version>
+    <TargetFramework>net481</TargetFramework><LangVersion>latest</LangVersion><Version>0.7.0</Version>
     <Managed>D:\SteamLibrary\steamapps\common\Pathfinder Second Adventure\Wrath_Data\Managed</Managed>
     <RestorePackagesPath>E:\Program\Caches\NuGet\packages</RestorePackagesPath>
     <RestoreSources>https://api.nuget.org/v3/index.json</RestoreSources><RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
@@ -17,8 +17,10 @@
     <Reference Include="UnityEngine.CoreModule"><HintPath>$(Managed)\UnityEngine.CoreModule.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="UnityEngine.InputLegacyModule"><HintPath>$(Managed)\UnityEngine.InputLegacyModule.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="UnityEngine.IMGUIModule"><HintPath>$(Managed)\UnityEngine.IMGUIModule.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="UnityEngine.TextRenderingModule"><HintPath>$(Managed)\UnityEngine.TextRenderingModule.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="Newtonsoft.Json"><HintPath>$(Managed)\Newtonsoft.Json.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="Owlcat.Runtime.Core"><HintPath>$(Managed)\Owlcat.Runtime.Core.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Unity.TextMeshPro"><HintPath>$(Managed)\Unity.TextMeshPro.dll</HintPath><Private>false</Private></Reference>
   </ItemGroup>
 </Project>
 

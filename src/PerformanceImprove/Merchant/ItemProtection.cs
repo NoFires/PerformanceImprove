@@ -51,9 +51,20 @@ namespace PerformanceImprove.Merchant
                 !Catalog.TryGetValue(item.Blueprint.AssetGuid.ToString(), out var spec)) return false;
             return CheckEntity(item, spec, 0);
         }
-        private static bool CheckEntity(ItemEntity item, ItemSpec spec, int depth)
+
+        internal static bool SafeForCorpseCleanup(ItemEntity item)
         {
-            if (depth > 4 || item == null || item.IsDisposed || item.IsNonRemovable || item.HoldingSlot != null ||
+            if (item == null || item.IsDisposed || item.IsDisposingNow || item.Count <= 0 ||
+                item.IsNonRemovable || !item.IsIdentified ||
+                item.HasOverridenVisual || item.GetType().Assembly != typeof(ItemEntity).Assembly ||
+                item.Blueprint == null ||
+                !Catalog.TryGetValue(item.Blueprint.AssetGuid.ToString(), out var spec)) return false;
+            return CheckEntity(item, spec, 0, ignoreSlotAndOwner: true);
+        }
+
+        private static bool CheckEntity(ItemEntity item, ItemSpec spec, int depth, bool ignoreSlotAndOwner = false)
+        {
+            if (depth > 4 || item == null || item.IsDisposed || item.IsNonRemovable || (!ignoreSlotAndOwner && item.HoldingSlot != null) ||
                 item.Parts.GetAll<EntityPart>().Count != 0 || !CheckBlueprint(item.Blueprint, spec, depth)) return false;
             if (item.Facts.List.Any(f => !(f is ItemEnchantment))) return false;
             if (!item.Enchantments.Select(e => e.Blueprint.AssetGuid.ToString()).OrderBy(s => s, StringComparer.Ordinal)
@@ -64,13 +75,13 @@ namespace PerformanceImprove.Merchant
                 foreach (var link in spec.Links)
                 {
                     ItemEntity child = link.Type == "BlueprintItemArmor" ? (ItemEntity)shield.ArmorComponent : shield.WeaponComponent;
-                    if (child?.Blueprint.AssetGuid.ToString() != link.Id || !CheckEntity(child, link, depth + 1)) return false;
+                    if (child?.Blueprint.AssetGuid.ToString() != link.Id || !CheckEntity(child, link, depth + 1, ignoreSlotAndOwner)) return false;
                 }
             }
             if (item is ItemEntityWeapon weapon && weapon.Second != null)
             {
                 var link = spec.Links.SingleOrDefault(l => l.Id == weapon.Second.Blueprint.AssetGuid.ToString());
-                if (link == null || !CheckEntity(weapon.Second, link, depth + 1)) return false;
+                if (link == null || !CheckEntity(weapon.Second, link, depth + 1, ignoreSlotAndOwner)) return false;
             }
             return true;
         }
