@@ -4,7 +4,7 @@
 [![Mod Loader](https://img.shields.io/badge/Loader-UMM%20%2B%20Harmony-orange.svg)](https://www.nexusmods.com/site/mods/21)
 [![Status](https://img.shields.io/badge/Status-v0.8.0-brightgreen.svg)](#)
 
-> **Faster startup & save loading, smoother CharGen/level-up & wheel scrolling, quicker map transitions, dynamic TMP font optimization, incremental GC, and cleaner long-playthrough memory for *Pathfinder: Wrath of the Righteous*.**
+> **Shorter loading times, longer life. / 更短的加载时间，更长的寿命**
 
 PerformanceImprove is a Unity Mod Manager (UMM) performance and diagnostic suite for *Pathfinder: Wrath of the Righteous*. Since **v0.8.0**, all **18 performance optimizations** are enabled **out of the box** (`On`), while debug/compatibility safety flags (`LegacySaveEnchantmentTolerance`, `DebugReloadAreaKey`, `Npc.ProfileOnly`, `IncrementalGcForce`, `IncrementalGcAutoDisabled`) stay `Off`. Every feature remains independently toggleable inside the bilingual (EN / 简体中文) UMM menu (`Ctrl + F10`).
 
@@ -78,7 +78,7 @@ Tested on a local **v2.7.0x** setup (`50–52` active mods for Drezen / world-ma
 
 ## 🇨🇳 中文说明 / Chinese Overview
 
-**PerformanceImprove — 读档、切图、开卡升级提速与运行流畅度优化套件 (v0.8.0)**
+**PerformanceImprove (v0.8.0) — 更短的加载时间，更长的寿命**
 
 专为《开拓者：正义之怒》v2.7.0x 打造的 UMM + Harmony 优化与诊断套件。提供中英文双语分组 UI（`Ctrl + F10`）；自 **0.8.0** 起，**全部 18 项性能优化开箱默认开启**，仅兼容排查/调试开关（如 `LegacySaveEnchantmentTolerance`、`DebugReloadAreaKey`、`Npc.ProfileOnly`）默认保持关闭。
 

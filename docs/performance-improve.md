@@ -1,5 +1,7 @@
 # PerformanceImprove 0.8.0
 
+> **更短的加载时间，更长的寿命**
+
 Pathfinder: Wrath of the Righteous 的 UMM + Harmony 性能优化与诊断套件。当前面向 **v2.7.0x** 程序集（`Assembly-CSharp.dll` SHA256 `2cb7160b7154d4ffacc77b9c51b1eb26199e1294300f04fdfc073367b2ef8953`），所有功能均有独立开关，游戏内 UMM 菜单（`Ctrl + F10`）支持中英文实时切换（`UiLanguage`: `auto` / `zh` / `en`）。
 
 自 **0.8.0** 起，**全部 18 项性能优化功能开箱默认开启（`true`）**；仅风险调试/排查兼容开关（`LegacySaveEnchantmentTolerance`、`DebugReloadAreaKey`、`Npc.ProfileOnly`、`IncrementalGcForce`、`IncrementalGcAutoDisabled`）默认保持关闭（`false`），仍可在菜单中按需调整。
