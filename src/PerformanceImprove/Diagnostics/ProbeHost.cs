@@ -6,7 +6,6 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Reflection;
-using System.Security.Cryptography;
 using System.Text;
 using HarmonyLib;
 using Kingmaker.EntitySystem.Entities;
@@ -78,6 +77,20 @@ namespace PerformanceImprove.Diagnostics
             new ProbeSpec("Kingmaker.Sound.SoundBanksManager", "LoadBanks", "MarkBanksToUnload", "UnloadNotUsed"),
             new ProbeSpec("Kingmaker.Blueprints.ResourcesLibrary", "CleanupLoadedCache", "StartPreloadingMode", "StopPreloadingMode"),
             new ProbeSpec("Kingmaker.BundlesLoading.BundlesLoadService", "RequestBundle")
+        };
+
+        internal static readonly ProbeSpec[] ExtraUiProbes =
+        {
+            new ProbeSpec("TMPro.TMP_FontAsset", "TryAddCharacterInternal", "TryAddCharacters", "UpdateGlyphAdjustmentRecords"),
+            new ProbeSpec("TMPro.TextMeshProUGUI", "SetArraySizes", "LoadFontAsset", "Rebuild"),
+            new ProbeSpec("Owlcat.Runtime.UI.VirtualListSystem.VirtualListElementsWalker", "UpdateElements"),
+            new ProbeSpec("Owlcat.Runtime.UI.VirtualListSystem.VirtualListScroll", "TickMoveContent", "GoUp", "GoDown"),
+            new ProbeSpec("Owlcat.Runtime.UI.VirtualListSystem.VirtualListElement", "AttachView", "DetachView", "RebuildUnitLayout"),
+            new ProbeSpec("Kingmaker.UI.Common.ScrollRectExtended", "SetNormalizedPosition", "OnScroll", "OnDrag"),
+            new ProbeSpec("Kingmaker.UI.MVVM._PCView.CharGen.Phases.Class.CharGenClassSelectorItemPCView", "BindViewImplementation", "RefreshView"),
+            new ProbeSpec("Kingmaker.UI.MVVM._PCView.CharGen.Phases.Class.CharGenClassPhaseDetailedPCView", "OnPointerExit"),
+            new ProbeSpec("Kingmaker.UI.MVVM._PCView.ServiceWindows.CharacterInfo.Sections.Progression.Main.UnitProgressionView", "RefreshView"),
+            new ProbeSpec("Kingmaker.UI.MVVM._PCView.InfoWindow.InfoSectionView", "TooltipDataChanged")
         };
 
         private sealed class ProbeBakeSession
@@ -257,9 +270,7 @@ namespace PerformanceImprove.Diagnostics
             {
                 string location = typeof(Kingmaker.Game).Assembly.Location;
                 if (!string.IsNullOrEmpty(location) && File.Exists(location))
-                    using (var stream = File.OpenRead(location))
-                    using (var sha = SHA256.Create())
-                        assemblyHash = BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", "").ToLowerInvariant();
+                    assemblyHash = WrathLifecycleFix.GameCompatibility.GetSha256(location) ?? "unavailable";
             }
             catch { }
 
@@ -435,6 +446,8 @@ namespace PerformanceImprove.Diagnostics
         {
             missing.Clear();
             foreach (ProbeSpec spec in StandardProbes)
+                Probe(spec.TypeName, spec.Methods);
+            foreach (ProbeSpec spec in ExtraUiProbes)
                 Probe(spec.TypeName, spec.Methods);
 
             PatchSpecial(typeof(UnitHelper), "CopySpellbook", "CopySpellbookPrefix", "CopySpellbookFinalizer");

@@ -88,6 +88,10 @@ namespace PerformanceImprove.LoadCleanup
                 StartupModOptimizer.RuntimeOn = true;
                 SelectionOvertipFix.RuntimeOn = true;
                 DeadCorpseCleanup.RuntimeOn = true;
+                FastCharGenAndLevelUp.RuntimeOn = true;
+                FastFontRendering.RuntimeOn = true;
+                FastBlueprintLoading.RuntimeOn = true;
+                SaveGcSkip.RuntimeOn = true;
                 if (!TextureBurst.Initialize(entry, TextureBurst.Enabled, TextureBurst.Burst))
                     entry?.Logger.Log("Texture wait burst could not be installed; cleanup skip keeps working.");
                 if (!SaveUpgrade.Initialize(entry, SaveUpgrade.Enabled))
@@ -104,6 +108,14 @@ namespace PerformanceImprove.LoadCleanup
                     entry?.Logger.Log("Selection/overtip fix could not be installed; other features keep working.");
                 if (!DeadCorpseCleanup.Initialize(entry, DeadCorpseCleanup.Enabled))
                     entry?.Logger.Log("Dead corpse cleanup could not be installed; other features keep working.");
+                if (!FastCharGenAndLevelUp.Initialize(entry, FastCharGenAndLevelUp.Enabled))
+                    entry?.Logger.Log("Fast CharGen/Level-Up could not be installed; other features keep working.");
+                if (!FastFontRendering.Initialize(entry, FastFontRendering.Enabled))
+                    entry?.Logger.Log("Fast font rendering could not be installed; other features keep working.");
+                if (!FastBlueprintLoading.Initialize(entry, FastBlueprintLoading.Enabled))
+                    entry?.Logger.Log("Fast blueprint loading could not be installed; other features keep working.");
+                if (!SaveGcSkip.Initialize(entry, SaveGcSkip.Enabled))
+                    entry?.Logger.Log("Save GC skip could not be installed; other features keep working.");
                 entry?.Logger.Log("Area-load cleanup skip controller installed (normal duplicate skip=" + skipNormalSecond
                     + ", save-load first pass only on >= " + SaveLoadSkipMinimumMemoryMb + " MB).");
                 return true;
@@ -129,6 +141,10 @@ namespace PerformanceImprove.LoadCleanup
             StartupModOptimizer.Toggle(value);
             SelectionOvertipFix.Toggle(value);
             DeadCorpseCleanup.Toggle(value);
+            FastCharGenAndLevelUp.Toggle(value);
+            FastFontRendering.Toggle(value);
+            FastBlueprintLoading.Toggle(value);
+            SaveGcSkip.Toggle(value);
             if (!value)
             {
                 consecutiveSmartSkips = 0;
@@ -184,6 +200,31 @@ namespace PerformanceImprove.LoadCleanup
             return enabled && SafeReadSystemMemoryMb() >= SmartUnloadMinimumMemoryMb;
         }
 
+        internal static bool ConfigureFastCharGen(bool enabled)
+        {
+            return FastCharGenAndLevelUp.Configure(enabled);
+        }
+
+        internal static bool ConfigureFastFontRendering(bool enabled)
+        {
+            return FastFontRendering.Configure(enabled);
+        }
+
+        internal static bool ConfigureFastBlueprintLoading(bool enabled)
+        {
+            return FastBlueprintLoading.Configure(enabled);
+        }
+
+        internal static bool ConfigureSkipSaveGc(bool enabled)
+        {
+            return SaveGcSkip.Configure(enabled);
+        }
+
+        internal static bool ConfigureDistantReflectionBake(bool enabled)
+        {
+            return FastReflectionBake.ConfigureDistantDeferral(enabled);
+        }
+
         internal static void Tick()
         {
             FastReflectionBake.Tick();
@@ -214,6 +255,32 @@ namespace PerformanceImprove.LoadCleanup
         internal static long RemovedDeadCorpses => DeadCorpseCleanup.RemovedCorpses;
         internal static long KeptSpecialCorpses => DeadCorpseCleanup.KeptSpecialCorpses;
         internal static long CleanedDeadCorpseAreas => DeadCorpseCleanup.CleanedAreas;
+        internal static long DeferredDistantProbes => FastReflectionBake.DeferredDistantProbes;
+        internal static long SkippedSaveGcs => SaveGcSkip.SkippedSaveGcs;
+        internal static long SkippedPreviewRebuilds => FastCharGenAndLevelUp.SkippedPreviewRebuilds;
+        internal static long ReusedRecommendationVms => FastCharGenAndLevelUp.ReusedRecommendationVms;
+        internal static long SkippedSearchRebuilds => FastCharGenAndLevelUp.SkippedSearchRebuilds;
+        internal static long SkippedStationaryScrollbarTicks => FastCharGenAndLevelUp.SkippedStationaryScrollbarTicks;
+        internal static long SkippedRectTransformWrites => FastCharGenAndLevelUp.SkippedRectTransformWrites;
+        internal static long PreventedVisibleViewSteals => FastCharGenAndLevelUp.PreventedVisibleViewSteals;
+        internal static long DebouncedHoverTooltips => FastCharGenAndLevelUp.DebouncedHoverTooltips;
+        internal static long SkippedDuplicateInfoRebuilds => FastCharGenAndLevelUp.SkippedDuplicateInfoRebuilds;
+        internal static bool VirtualListPatched => FastCharGenAndLevelUp.VirtualListPatched;
+        internal static bool HoverTooltipPatched => FastCharGenAndLevelUp.HoverTooltipPatched;
+        internal static bool InfoSectionDedupPatched => FastCharGenAndLevelUp.InfoSectionDedupPatched;
+        internal static long SkippedKerningRescans => FastFontRendering.SkippedKerningRescans;
+        internal static long OptimizedFontAssets => FastFontRendering.OptimizedFontAssets;
+        internal static long FontMapCacheHits => FastFontRendering.FontMapCacheHits;
+        internal static long SkippedFontDiskSaves => FastFontRendering.SkippedFontDiskSaves;
+        internal static long BatchedGlyphCalls => FastFontRendering.BatchedGlyphCalls;
+        internal static long BatchedGlyphCount => FastFontRendering.BatchedGlyphCount;
+        internal static long PrewarmedGlyphCount => FastFontRendering.PrewarmedGlyphCount;
+        internal static bool FontModPatched => FastFontRendering.FontModPatched;
+        internal static long FastBpObjectCreates => FastBlueprintLoading.FastObjectCreates;
+        internal static long FastBpRefs => FastBlueprintLoading.FastBlueprintRefs;
+        internal static long FastBpTypeLookups => FastBlueprintLoading.FastTypeLookups;
+        internal static long InMemoryBpLoads => FastBlueprintLoading.InMemoryPackLoads;
+        internal static long BpTagCacheHits => FastBlueprintLoading.TagCacheHits;
 
         internal static void ConfigureNormalSkip(bool skipNormalDuplicate)
         {
@@ -258,6 +325,10 @@ namespace PerformanceImprove.LoadCleanup
             StartupModOptimizer.Unload();
             SelectionOvertipFix.Unload();
             DeadCorpseCleanup.Unload();
+            FastCharGenAndLevelUp.Unload();
+            FastFontRendering.Unload();
+            FastBlueprintLoading.Unload();
+            SaveGcSkip.Unload();
             consecutiveSmartSkips = 0;
             State.End();
             harmony?.UnpatchAll(Owner);

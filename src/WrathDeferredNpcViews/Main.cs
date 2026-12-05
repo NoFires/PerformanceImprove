@@ -45,8 +45,8 @@ namespace WrathDeferredNpcViews
         public bool ProfileOnly;
         public bool AllNonPartyNpcs = true;
         public float PrewarmRadius = 45;
-        public bool DeferPlaceholders = false;
-        public bool AllPeacefulAreas = false;
+        public bool DeferPlaceholders = true;
+        public bool AllPeacefulAreas = true;
         public override void Save(UnityModManager.ModEntry entry) => Save(this, entry);
     }
 

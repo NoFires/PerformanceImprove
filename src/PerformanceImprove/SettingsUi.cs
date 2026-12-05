@@ -149,6 +149,16 @@ namespace PerformanceImprove
                     ApplyLoadToggle(ref config.FastReflectionProbeBake, reflectionBake, v => LoadFeature.ConfigureReflectionBake(v), syncLoadSlot);
                 GUILayout.Label(L10n.Get("sec.loading.reflect_bake.hint", zh), hintStyle);
 
+                DrawIndented(() =>
+                {
+                    bool deferDistantProbes = GUILayout.Toggle(config.DeferDistantReflectionProbes, L10n.Get("sec.loading.reflect_defer.label", zh));
+                    if (deferDistantProbes != config.DeferDistantReflectionProbes)
+                        ApplyLoadToggle(ref config.DeferDistantReflectionProbes, deferDistantProbes, v => LoadFeature.ConfigureDistantReflectionBake(v), syncLoadSlot);
+                    GUILayout.Label(L10n.Get("sec.loading.reflect_defer.hint", zh), hintStyle);
+                    if (config.DeferDistantReflectionProbes || LoadFeature.DeferredDistantProbes > 0)
+                        GUILayout.Label(L10n.Format("sec.loading.reflect_defer.stats", zh, LoadFeature.DeferredDistantProbes), statusStyle);
+                });
+
                 bool skipSave = GUILayout.Toggle(config.SkipFirstCleanupOnSaveLoad, L10n.Get("sec.loading.skip_save_first.label", zh));
                 if (skipSave != config.SkipFirstCleanupOnSaveLoad)
                     ApplyLoadToggle(ref config.SkipFirstCleanupOnSaveLoad, skipSave, v => LoadFeature.Configure(v), syncLoadSlot);
@@ -172,6 +182,11 @@ namespace PerformanceImprove
                             statusStyle);
                     });
                 }
+
+                bool skipSaveGc = GUILayout.Toggle(config.SkipSaveGc, L10n.Get("sec.loading.save_gc.label", zh));
+                if (skipSaveGc != config.SkipSaveGc)
+                    ApplyLoadToggle(ref config.SkipSaveGc, skipSaveGc, v => LoadFeature.ConfigureSkipSaveGc(v), syncLoadSlot);
+                GUILayout.Label(L10n.Format("sec.loading.save_gc.hint", zh, LoadFeature.SkippedSaveGcs), hintStyle);
 
                 GUILayout.Space(2f);
                 GUILayout.Label(
@@ -209,6 +224,27 @@ namespace PerformanceImprove
                         syncLoadSlot);
                 }
                 GUILayout.Label(L10n.Get("sec.loading.codex_fast.hint", zh), hintStyle);
+
+                bool fastBp = GUILayout.Toggle(config.FastBlueprintLoading, L10n.Get("sec.loading.fast_bp.label", zh));
+                if (fastBp != config.FastBlueprintLoading)
+                    ApplyLoadToggle(ref config.FastBlueprintLoading, fastBp, v => LoadFeature.ConfigureFastBlueprintLoading(v), syncLoadSlot);
+                GUILayout.Label(L10n.Get("sec.loading.fast_bp.hint", zh), hintStyle);
+                if (config.FastBlueprintLoading || LoadFeature.InMemoryBpLoads > 0 || LoadFeature.FastBpObjectCreates > 0)
+                {
+                    DrawIndented(() =>
+                    {
+                        GUILayout.Label(
+                            L10n.Format(
+                                "sec.loading.fast_bp.stats",
+                                zh,
+                                LoadFeature.InMemoryBpLoads,
+                                LoadFeature.FastBpObjectCreates,
+                                LoadFeature.FastBpRefs,
+                                LoadFeature.FastBpTypeLookups,
+                                LoadFeature.BpTagCacheHits),
+                            statusStyle);
+                    });
+                }
 
                 if (config.DeferCustomNpcPortraitsScan || config.FastCodexLibBpCache || LoadFeature.CnpPatched || LoadFeature.CodexPatched)
                 {
@@ -319,6 +355,56 @@ namespace PerformanceImprove
                                 LoadFeature.SkippedRedundantSelects,
                                 LoadFeature.SkippedInactiveOvertips,
                                 LoadFeature.KilledTweenBatches),
+                            statusStyle);
+                    });
+                }
+
+                GUILayout.Space(4f);
+
+                bool fastCharGen = GUILayout.Toggle(config.FastCharGenAndLevelUp, L10n.Get("sec.runtime.fast_chargen.label", zh));
+                if (fastCharGen != config.FastCharGenAndLevelUp)
+                    ApplyLoadToggle(ref config.FastCharGenAndLevelUp, fastCharGen, v => LoadFeature.ConfigureFastCharGen(v), syncLoadSlot);
+                GUILayout.Label(L10n.Get("sec.runtime.fast_chargen.hint", zh), hintStyle);
+                if (config.FastCharGenAndLevelUp ||
+                    LoadFeature.SkippedPreviewRebuilds > 0 ||
+                    LoadFeature.ReusedRecommendationVms > 0 ||
+                    LoadFeature.SkippedSearchRebuilds > 0)
+                {
+                    DrawIndented(() =>
+                    {
+                        GUILayout.Label(
+                            L10n.Format(
+                                "sec.runtime.fast_chargen.stats",
+                                zh,
+                                LoadFeature.SkippedPreviewRebuilds,
+                                LoadFeature.ReusedRecommendationVms,
+                                LoadFeature.SkippedSearchRebuilds),
+                            statusStyle);
+                    });
+                }
+
+                GUILayout.Space(4f);
+
+                bool fastFont = GUILayout.Toggle(config.FastFontRendering, L10n.Get("sec.runtime.fast_font.label", zh));
+                if (fastFont != config.FastFontRendering)
+                    ApplyLoadToggle(ref config.FastFontRendering, fastFont, v => LoadFeature.ConfigureFastFontRendering(v), syncLoadSlot);
+                GUILayout.Label(L10n.Get("sec.runtime.fast_font.hint", zh), hintStyle);
+                if (config.FastFontRendering ||
+                    LoadFeature.SkippedKerningRescans > 0 ||
+                    LoadFeature.OptimizedFontAssets > 0 ||
+                    LoadFeature.FontMapCacheHits > 0 ||
+                    LoadFeature.SkippedFontDiskSaves > 0)
+                {
+                    DrawIndented(() =>
+                    {
+                        GUILayout.Label(
+                            L10n.Format(
+                                "sec.runtime.fast_font.stats",
+                                zh,
+                                LoadFeature.SkippedKerningRescans,
+                                LoadFeature.OptimizedFontAssets,
+                                LoadFeature.FontMapCacheHits,
+                                LoadFeature.SkippedFontDiskSaves),
                             statusStyle);
                     });
                 }

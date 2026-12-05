@@ -22,6 +22,27 @@ internal static class Program
         Console.WriteLine("PASS " + name);
     }
 
+    private static Configuration CreateAllLoadFlagsOff() => new Configuration
+    {
+        SkipDuplicateLoadCleanup = false,
+        SkipFirstCleanupOnSaveLoad = false,
+        FastTextureWait = false,
+        SkipNoOpSaveUpgrades = false,
+        LegacySaveEnchantmentTolerance = false,
+        FastReflectionProbeBake = false,
+        LazyPlaceholderLevelUp = false,
+        DeferCustomNpcPortraitsScan = false,
+        FastCodexLibBpCache = false,
+        SmoothSelectionAndOvertips = false,
+        CleanDeadCorpsesOnWorldMap = false,
+        DeferAreaAssetUnload = false,
+        FastCharGenAndLevelUp = false,
+        FastFontRendering = false,
+        FastBlueprintLoading = false,
+        SkipSaveGc = false,
+        DeferDistantReflectionProbes = false
+    };
+
     private static int Main()
     {
         try
@@ -105,7 +126,7 @@ internal static class Program
             using (var reader = new StringReader(xml)) restored = (Configuration)serializer.Deserialize(reader);
             Check(!restored.SkipDuplicateLoadCleanup && !restored.LifecycleCleanup, "load-cleanup switch round-trips independently");
             Check(new Configuration().SkipDuplicateLoadCleanup, "load-cleanup switch defaults to true");
-            Check(!new Configuration().SkipFirstCleanupOnSaveLoad, "save-load skip is experimental and defaults to off");
+            Check(new Configuration().SkipFirstCleanupOnSaveLoad, "save-load first cleanup skip defaults to true");
             Check(new Configuration().SkipNoOpSaveUpgrades, "save-upgrade fast path defaults to on");
             var upgradeConfig = new Configuration { SkipNoOpSaveUpgrades = false };
             using (var writer = new StringWriter()) { serializer.Serialize(writer, upgradeConfig); xml = writer.ToString(); }
@@ -203,35 +224,33 @@ internal static class Program
             Check(!BurstPolicy.ShouldPump(true, false, true, false), "feature toggle off stops pumping");
             Check(!BurstPolicy.ShouldPump(true, true, false, false), "pump does not run outside AwaitTextureCompression");
             Check(!BurstPolicy.ShouldPump(true, true, true, true), "re-entrant Update is not pumped again");
-            Check(!new Configuration().FastTextureWait, "texture burst defaults to disabled");
+            Check(new Configuration().FastTextureWait, "texture burst defaults to enabled");
             Check(new Configuration().TextureWaitBurst == 4, "texture burst defaults to four updates per frame");
-            var burstConfig = new Configuration { FastTextureWait = true, TextureWaitBurst = 6 };
+            var burstConfig = new Configuration { FastTextureWait = false, TextureWaitBurst = 6 };
             using (var writer = new StringWriter()) { serializer.Serialize(writer, burstConfig); xml = writer.ToString(); }
             Configuration burstRestored;
             using (var reader = new StringReader(xml)) burstRestored = (Configuration)serializer.Deserialize(reader);
-            Check(burstRestored.FastTextureWait && burstRestored.TextureWaitBurst == 6, "texture burst settings round-trip independently");
+            Check(!burstRestored.FastTextureWait && burstRestored.TextureWaitBurst == 6, "texture burst settings round-trip independently");
 
             // Decoupled load-slot activation and LegacySaveEnchantmentTolerance defaults.
-            var emptyLoadConfig = new Configuration
-            {
-                SkipDuplicateLoadCleanup = false,
-                SkipFirstCleanupOnSaveLoad = false,
-                FastTextureWait = false,
-                SkipNoOpSaveUpgrades = false,
-                LegacySaveEnchantmentTolerance = false
-            };
+            var emptyLoadConfig = CreateAllLoadFlagsOff();
             Check(!PerformanceImprove.Main.AnyLoadFeatureEnabled(null) && !PerformanceImprove.Main.AnyLoadFeatureEnabled(emptyLoadConfig),
-                "AnyLoadFeatureEnabled is false when all five load sub-features are off");
-            Check(PerformanceImprove.Main.AnyLoadFeatureEnabled(new Configuration { SkipDuplicateLoadCleanup = false, SkipNoOpSaveUpgrades = true }),
-                "SkipNoOpSaveUpgrades keeps LoadCleanup active even when SkipDuplicateLoadCleanup is off");
-            Check(PerformanceImprove.Main.AnyLoadFeatureEnabled(new Configuration { SkipDuplicateLoadCleanup = false, SkipFirstCleanupOnSaveLoad = true }),
+                "AnyLoadFeatureEnabled is false when all load sub-features are off");
+            var cfgUpgrade = CreateAllLoadFlagsOff(); cfgUpgrade.SkipNoOpSaveUpgrades = true;
+            Check(PerformanceImprove.Main.AnyLoadFeatureEnabled(cfgUpgrade),
+                "SkipNoOpSaveUpgrades keeps LoadCleanup active even when other flags are off");
+            var cfgSaveFirst = CreateAllLoadFlagsOff(); cfgSaveFirst.SkipFirstCleanupOnSaveLoad = true;
+            Check(PerformanceImprove.Main.AnyLoadFeatureEnabled(cfgSaveFirst),
                 "SkipFirstCleanupOnSaveLoad keeps LoadCleanup active independently");
-            Check(PerformanceImprove.Main.AnyLoadFeatureEnabled(new Configuration { SkipDuplicateLoadCleanup = false, FastTextureWait = true }),
+            var cfgTex = CreateAllLoadFlagsOff(); cfgTex.FastTextureWait = true;
+            Check(PerformanceImprove.Main.AnyLoadFeatureEnabled(cfgTex),
                 "FastTextureWait keeps LoadCleanup active independently");
-            Check(PerformanceImprove.Main.AnyLoadFeatureEnabled(new Configuration { SkipDuplicateLoadCleanup = false, LegacySaveEnchantmentTolerance = true }),
+            var cfgLegacy = CreateAllLoadFlagsOff(); cfgLegacy.LegacySaveEnchantmentTolerance = true;
+            Check(PerformanceImprove.Main.AnyLoadFeatureEnabled(cfgLegacy),
                 "LegacySaveEnchantmentTolerance keeps LoadCleanup active independently");
 
-            Check(!new Configuration().LegacySaveEnchantmentTolerance, "legacy enchantment tolerance defaults to disabled");
+            Check(!new Configuration().LegacySaveEnchantmentTolerance && !new Configuration().DebugReloadAreaKey,
+                "legacy enchantment tolerance and debug F11 reload key default to disabled");
             var legacyConfig = new Configuration { LegacySaveEnchantmentTolerance = true };
             using (var writer = new StringWriter()) { serializer.Serialize(writer, legacyConfig); xml = writer.ToString(); }
             Configuration legacyRestored;
@@ -368,6 +387,51 @@ internal static class Program
                         Check(found, "Probe target method exists: " + spec.TypeName + "." + methodName);
                     }
                 }
+                foreach (var spec in PerformanceImprove.Diagnostics.ProbeHost.ExtraUiProbes)
+                {
+                    TypeDef probed = null;
+                    if (spec.TypeName.StartsWith("TMPro.", StringComparison.Ordinal))
+                    {
+                        using (var tmpMod = ModuleDefMD.Load(Path.Combine(managed, "Unity.TextMeshPro.dll")))
+                        {
+                            probed = tmpMod.Find(spec.TypeName, false);
+                            Check(probed != null, "Extra UI probe type exists: " + spec.TypeName);
+                            foreach (string methodName in spec.Methods)
+                            {
+                                bool found = methodName == ".ctor"
+                                    ? probed.Methods.Any(m => m.IsInstanceConstructor)
+                                    : probed.Methods.Any(m => m.Name.String == methodName && !m.HasGenericParameters && m.HasBody);
+                                Check(found, "Extra UI probe method exists: " + spec.TypeName + "." + methodName);
+                            }
+                        }
+                        continue;
+                    }
+                    if (spec.TypeName.StartsWith("Owlcat.Runtime.UI.", StringComparison.Ordinal))
+                    {
+                        using (var uiMod = ModuleDefMD.Load(Path.Combine(managed, "Owlcat.Runtime.UI.dll")))
+                        {
+                            probed = uiMod.Find(spec.TypeName, false);
+                            Check(probed != null, "Extra UI probe type exists: " + spec.TypeName);
+                            foreach (string methodName in spec.Methods)
+                            {
+                                bool found = methodName == ".ctor"
+                                    ? probed.Methods.Any(m => m.IsInstanceConstructor)
+                                    : probed.Methods.Any(m => m.Name.String == methodName && !m.HasGenericParameters && m.HasBody);
+                                Check(found, "Extra UI probe method exists: " + spec.TypeName + "." + methodName);
+                            }
+                        }
+                        continue;
+                    }
+                    probed = module.Find(spec.TypeName, false);
+                    Check(probed != null, "Extra UI probe type exists: " + spec.TypeName);
+                    foreach (string methodName in spec.Methods)
+                    {
+                        bool found = methodName == ".ctor"
+                            ? probed.Methods.Any(m => m.IsInstanceConstructor)
+                            : probed.Methods.Any(m => m.Name.String == methodName && !m.HasGenericParameters && m.HasBody);
+                        Check(found, "Extra UI probe method exists: " + spec.TypeName + "." + methodName);
+                    }
+                }
                 Check(!hasTryUnload, "per-frame SoundBanksManager.TryToUnloadBanks probe is excluded");
             }
 
@@ -461,33 +525,18 @@ internal static class Program
             Check(LazyPlaceholderLevelUp.ComputeTempHpToAdd(true, 0) == 0, "dead placeholder needs no temp HP guard");
 
             var defaultConfig = new Configuration();
-            Check(!defaultConfig.LazyPlaceholderLevelUp, "Configuration.LazyPlaceholderLevelUp defaults to false");
-            Check(!PerformanceImprove.Main.AnyLoadFeatureEnabled(new Configuration
-            {
-                SkipDuplicateLoadCleanup = false,
-                SkipFirstCleanupOnSaveLoad = false,
-                FastTextureWait = false,
-                SkipNoOpSaveUpgrades = false,
-                LegacySaveEnchantmentTolerance = false,
-                FastReflectionProbeBake = false,
-                LazyPlaceholderLevelUp = false
-            }), "AnyLoadFeatureEnabled returns false when all load flags are off");
-            Check(PerformanceImprove.Main.AnyLoadFeatureEnabled(new Configuration
-            {
-                SkipDuplicateLoadCleanup = false,
-                SkipFirstCleanupOnSaveLoad = false,
-                FastTextureWait = false,
-                SkipNoOpSaveUpgrades = false,
-                LegacySaveEnchantmentTolerance = false,
-                FastReflectionProbeBake = false,
-                LazyPlaceholderLevelUp = true
-            }), "LazyPlaceholderLevelUp alone activates LoadCleanup feature slot");
+            Check(defaultConfig.LazyPlaceholderLevelUp, "Configuration.LazyPlaceholderLevelUp defaults to true");
+            Check(!PerformanceImprove.Main.AnyLoadFeatureEnabled(CreateAllLoadFlagsOff()),
+                "AnyLoadFeatureEnabled returns false when all load flags are off");
+            var cfgLazy = CreateAllLoadFlagsOff(); cfgLazy.LazyPlaceholderLevelUp = true;
+            Check(PerformanceImprove.Main.AnyLoadFeatureEnabled(cfgLazy),
+                "LazyPlaceholderLevelUp alone activates LoadCleanup feature slot");
             var cfgSerializer = new XmlSerializer(typeof(Configuration));
             string cfgXml;
-            using (var sw = new StringWriter()) { cfgSerializer.Serialize(sw, new Configuration { LazyPlaceholderLevelUp = true }); cfgXml = sw.ToString(); }
+            using (var sw = new StringWriter()) { cfgSerializer.Serialize(sw, new Configuration { LazyPlaceholderLevelUp = false }); cfgXml = sw.ToString(); }
             Configuration roundTripped;
             using (var sr = new StringReader(cfgXml)) { roundTripped = (Configuration)cfgSerializer.Deserialize(sr); }
-            Check(roundTripped.LazyPlaceholderLevelUp, "Configuration XML round-trips LazyPlaceholderLevelUp");
+            Check(!roundTripped.LazyPlaceholderLevelUp, "Configuration XML round-trips disabled LazyPlaceholderLevelUp");
 
             using (var module = ModuleDefMD.Load(gamePath))
             {
@@ -587,10 +636,14 @@ internal static class Program
             // 13. StartupModOptimizer: CustomNpcPortraits scan deferral + CodexLib BpCache O(1) HashSet.
             RunStartupModOptimizerChecks(managed);
 
-            // 14-16. Selection/Overtip fix, World-map dead corpse cleanup, and smart asset unload deferral.
+            // 14-20. Selection/Overtip, World-map dead corpses, Smart unload, CharGen, Blueprint loading, Save GC & Distant probes, Font rendering.
             RunSelectionOvertipFixChecks(managed, gamePath);
             RunDeadCorpseCleanupChecks(gamePath);
             RunSmartAssetUnloadChecks();
+            RunFastCharGenChecks(gamePath);
+            RunFastBlueprintLoadingChecks(gamePath);
+            RunSaveGcAndDistantProbeChecks(gamePath);
+            RunFastFontRenderingChecks(managed);
 
             Console.WriteLine(checks + " checks passed");
             return 0;
@@ -804,23 +857,25 @@ internal static class Program
         Check(SurrogateCnpMain.PopRuns == 1, "Unloaded CustomNpcPortraits surrogate runs directly");
 
         // 5. Configuration defaults, AnyLoadFeatureEnabled, and XML round-trip
-        Check(!new Configuration().DeferCustomNpcPortraitsScan && !new Configuration().FastCodexLibBpCache,
-            "DeferCustomNpcPortraitsScan and FastCodexLibBpCache default to false");
-        Check(!PerformanceImprove.Main.AnyLoadFeatureEnabled(new Configuration { SkipDuplicateLoadCleanup = false, SkipNoOpSaveUpgrades = false }),
+        Check(new Configuration().DeferCustomNpcPortraitsScan && new Configuration().FastCodexLibBpCache,
+            "DeferCustomNpcPortraitsScan and FastCodexLibBpCache default to true");
+        Check(!PerformanceImprove.Main.AnyLoadFeatureEnabled(CreateAllLoadFlagsOff()),
             "AnyLoadFeatureEnabled false when startup and load flags all off");
-        Check(PerformanceImprove.Main.AnyLoadFeatureEnabled(new Configuration { SkipDuplicateLoadCleanup = false, SkipNoOpSaveUpgrades = false, DeferCustomNpcPortraitsScan = true }) &&
-              PerformanceImprove.Main.AnyLoadFeatureEnabled(new Configuration { SkipDuplicateLoadCleanup = false, SkipNoOpSaveUpgrades = false, FastCodexLibBpCache = true }),
+        var cfgCnp = CreateAllLoadFlagsOff(); cfgCnp.DeferCustomNpcPortraitsScan = true;
+        var cfgCodex = CreateAllLoadFlagsOff(); cfgCodex.FastCodexLibBpCache = true;
+        Check(PerformanceImprove.Main.AnyLoadFeatureEnabled(cfgCnp) &&
+              PerformanceImprove.Main.AnyLoadFeatureEnabled(cfgCodex),
             "DeferCustomNpcPortraitsScan and FastCodexLibBpCache each activate LoadCleanup slot");
 
-        var startupCfg = new Configuration { DeferCustomNpcPortraitsScan = true, FastCodexLibBpCache = true };
+        var startupCfg = new Configuration { DeferCustomNpcPortraitsScan = false, FastCodexLibBpCache = false };
         var ser = new XmlSerializer(typeof(Configuration));
         string cfgXml;
         using (var w = new StringWriter()) { ser.Serialize(w, startupCfg); cfgXml = w.ToString(); }
         using (var r = new StringReader(cfgXml))
         {
             var copy = (Configuration)ser.Deserialize(r);
-            Check(copy.DeferCustomNpcPortraitsScan && copy.FastCodexLibBpCache,
-                "Configuration XML round-trips DeferCustomNpcPortraitsScan and FastCodexLibBpCache");
+            Check(!copy.DeferCustomNpcPortraitsScan && !copy.FastCodexLibBpCache,
+                "Configuration XML round-trips disabled DeferCustomNpcPortraitsScan and FastCodexLibBpCache");
         }
 
         // 6. Optional installed third-party mod metadata checks via dnlib
@@ -932,13 +987,9 @@ internal static class Program
         Check(!SelectionOvertipFix.HasPatch, "SelectionOvertipFix.Unload removes Harmony patches");
         SelectionOvertipFix.Configure(false);
 
-        Check(!new Configuration().SmoothSelectionAndOvertips, "Configuration.SmoothSelectionAndOvertips defaults to false");
-        Check(PerformanceImprove.Main.AnyLoadFeatureEnabled(new Configuration
-        {
-            SkipDuplicateLoadCleanup = false,
-            SkipNoOpSaveUpgrades = false,
-            SmoothSelectionAndOvertips = true
-        }), "SmoothSelectionAndOvertips alone activates LoadCleanup slot");
+        Check(new Configuration().SmoothSelectionAndOvertips, "Configuration.SmoothSelectionAndOvertips defaults to true");
+        var cfgSelOnly = CreateAllLoadFlagsOff(); cfgSelOnly.SmoothSelectionAndOvertips = true;
+        Check(PerformanceImprove.Main.AnyLoadFeatureEnabled(cfgSelOnly), "SmoothSelectionAndOvertips alone activates LoadCleanup slot");
     }
 
     private static void RunDeadCorpseCleanupChecks(string gamePath)
@@ -1014,13 +1065,9 @@ internal static class Program
         Check(!DeadCorpseCleanup.HasPatch, "DeadCorpseCleanup.Unload removes Harmony patches");
         DeadCorpseCleanup.Configure(false);
 
-        Check(!new Configuration().CleanDeadCorpsesOnWorldMap, "Configuration.CleanDeadCorpsesOnWorldMap defaults to false");
-        Check(PerformanceImprove.Main.AnyLoadFeatureEnabled(new Configuration
-        {
-            SkipDuplicateLoadCleanup = false,
-            SkipNoOpSaveUpgrades = false,
-            CleanDeadCorpsesOnWorldMap = true
-        }), "CleanDeadCorpsesOnWorldMap alone activates LoadCleanup slot");
+        Check(new Configuration().CleanDeadCorpsesOnWorldMap, "Configuration.CleanDeadCorpsesOnWorldMap defaults to true");
+        var cfgCorpseOnly = CreateAllLoadFlagsOff(); cfgCorpseOnly.CleanDeadCorpsesOnWorldMap = true;
+        Check(PerformanceImprove.Main.AnyLoadFeatureEnabled(cfgCorpseOnly), "CleanDeadCorpsesOnWorldMap alone activates LoadCleanup slot");
     }
 
     private static void RunSmartAssetUnloadChecks()
@@ -1049,28 +1096,778 @@ internal static class Program
         Check(!State.ShouldSkip(), "State.BeginPasses keeps optional pass 3 (UnloadAllOnEnter)");
         State.End();
 
-        Check(!new Configuration().DeferAreaAssetUnload, "Configuration.DeferAreaAssetUnload defaults to false");
-        Check(PerformanceImprove.Main.AnyLoadFeatureEnabled(new Configuration
-        {
-            SkipDuplicateLoadCleanup = false,
-            SkipNoOpSaveUpgrades = false,
-            DeferAreaAssetUnload = true
-        }), "DeferAreaAssetUnload alone activates LoadCleanup slot");
+        Check(new Configuration().DeferAreaAssetUnload, "Configuration.DeferAreaAssetUnload defaults to true");
+        var cfgUnloadOnly = CreateAllLoadFlagsOff(); cfgUnloadOnly.DeferAreaAssetUnload = true;
+        Check(PerformanceImprove.Main.AnyLoadFeatureEnabled(cfgUnloadOnly), "DeferAreaAssetUnload alone activates LoadCleanup slot");
 
         var cfgSer = new XmlSerializer(typeof(Configuration));
         var fullCfg = new Configuration
         {
-            SmoothSelectionAndOvertips = true,
-            CleanDeadCorpsesOnWorldMap = true,
-            DeferAreaAssetUnload = true
+            SmoothSelectionAndOvertips = false,
+            CleanDeadCorpsesOnWorldMap = false,
+            DeferAreaAssetUnload = false
         };
         string xml;
         using (var w = new StringWriter()) { cfgSer.Serialize(w, fullCfg); xml = w.ToString(); }
         using (var r = new StringReader(xml))
         {
             var copy = (Configuration)cfgSer.Deserialize(r);
-            Check(copy.SmoothSelectionAndOvertips && copy.CleanDeadCorpsesOnWorldMap && copy.DeferAreaAssetUnload,
-                "Configuration XML round-trips SmoothSelectionAndOvertips, CleanDeadCorpsesOnWorldMap, and DeferAreaAssetUnload");
+            Check(!copy.SmoothSelectionAndOvertips && !copy.CleanDeadCorpsesOnWorldMap && !copy.DeferAreaAssetUnload,
+                "Configuration XML round-trips disabled SmoothSelectionAndOvertips, CleanDeadCorpsesOnWorldMap, and DeferAreaAssetUnload");
+        }
+    }
+
+    private sealed class DummyPublicCtorObj
+    {
+        public int Value = 42;
+    }
+
+    private sealed class DummyPrivateCtorObj
+    {
+        public int Value = 7;
+        private DummyPrivateCtorObj() { }
+    }
+
+    private struct DummyStructObj
+    {
+        public int X { get; set; }
+    }
+
+    private static class SurrogateTagTools
+    {
+        public static string TagEncyclopediaEntries(string description) => description;
+        public static void HelperMethod(string x) { }
+    }
+
+    private sealed class DescriptionTools
+    {
+        public static string TagEncyclopediaEntries(string text) => "[" + text + "]";
+        public static string TagEncyclopediaEntries(string text, int extra) => text;
+        public string InstanceMethod(string text) => text;
+    }
+
+    private static void RunFastCharGenChecks(string gamePath)
+    {
+        Check(FastCharGenAndLevelUp.ShouldDeferUpdatePreview(true, true, false, true, false) &&
+              FastCharGenAndLevelUp.ShouldDeferUpdatePreview(true, true, false, false, true) &&
+              !FastCharGenAndLevelUp.ShouldDeferUpdatePreview(false, true, false, true, true) &&
+              !FastCharGenAndLevelUp.ShouldDeferUpdatePreview(true, false, false, true, true) &&
+              !FastCharGenAndLevelUp.ShouldDeferUpdatePreview(true, true, true, true, true) &&
+              !FastCharGenAndLevelUp.ShouldDeferUpdatePreview(true, true, false, false, false),
+            "FastCharGenAndLevelUp defers UpdatePreview only inside active non-flushing batch/archetype removal scopes");
+
+        Check(FastCharGenAndLevelUp.ShouldReuseRecommendationMarker(true, true, true, 1, 1) &&
+              !FastCharGenAndLevelUp.ShouldReuseRecommendationMarker(false, true, true, 1, 1) &&
+              !FastCharGenAndLevelUp.ShouldReuseRecommendationMarker(true, false, true, 1, 1) &&
+              !FastCharGenAndLevelUp.ShouldReuseRecommendationMarker(true, true, false, 1, 1) &&
+              !FastCharGenAndLevelUp.ShouldReuseRecommendationMarker(true, true, true, 1, 0),
+            "FastCharGenAndLevelUp reuses RecommendationMarkerVM only when enabled and recommendation value matches");
+
+        Check(FastCharGenAndLevelUp.ShouldSkipSearchRebuild(true, true, true, "power", "power") &&
+              FastCharGenAndLevelUp.ShouldSkipSearchRebuild(true, true, true, null, "") &&
+              !FastCharGenAndLevelUp.ShouldSkipSearchRebuild(true, true, false, "", "") &&
+              !FastCharGenAndLevelUp.ShouldSkipSearchRebuild(true, true, true, "power", "cleave") &&
+              !FastCharGenAndLevelUp.ShouldSkipSearchRebuild(false, true, true, "power", "power"),
+            "FastCharGenAndLevelUp skips duplicate consecutive search list rebuilds");
+
+        using (var mod = ModuleDefMD.Load(gamePath))
+        {
+            TypeDef levelUpType = mod.Find("Kingmaker.UnitLogic.Class.LevelUp.LevelUpController", false);
+            TypeDef stateVmType = mod.Find("Kingmaker.UI.MVVM._VM.CharGen.Phases.FeatureSelector.CharGenFeatureSelectorStateVM", false);
+            TypeDef itemVmType = mod.Find("Kingmaker.UI.MVVM._VM.CharGen.Phases.FeatureSelector.CharGenFeatureSelectorItemVM", false);
+            TypeDef classVmType = mod.Find("Kingmaker.UI.MVVM._VM.CharGen.Phases.Class.CharGenClassPhaseVM", false);
+            TypeDef phaseBaseType = mod.Find("Kingmaker.UI.MVVM._VM.CharGen.Phases.CharGenPhaseBaseVM", false);
+            TypeDef selViewType = mod.Find("Kingmaker.UI.MVVM._PCView.CharGen.Phases.FeatureSelector.CharGenFeatureSelectorPCView", false);
+            TypeDef recVmType = mod.Find("Kingmaker.UI.MVVM._VM.Other.RecommendationMarkerVM", false);
+
+            Check(levelUpType != null &&
+                  levelUpType.Methods.Any(m => m.Name.String == "UpdatePreview" && m.MethodSig?.Params.Count == 0) &&
+                  levelUpType.Methods.Any(m => m.Name.String == "RemoveArchetype" && m.MethodSig?.Params.Count == 0) &&
+                  levelUpType.Methods.Any(m => m.Name.String == "RemoveArchetype" && m.MethodSig?.Params.Count == 1) &&
+                  levelUpType.Methods.Any(m => m.Name.String == "RemoveClass" && m.MethodSig?.Params.Count == 0) &&
+                  levelUpType.Fields.Any(f => f.Name.String == "m_RecalculatePreview"),
+                "dnlib confirms LevelUpController batching targets and m_RecalculatePreview");
+
+            Check(stateVmType != null &&
+                  stateVmType.Methods.Any(m => m.Name.String == "SetFeature" && m.MethodSig?.Params.Count == 1) &&
+                  stateVmType.Fields.Any(f => f.Name.String == "m_LevelUpController") &&
+                  classVmType != null &&
+                  classVmType.Methods.Any(m => m.Name.String == "OnSelectorArchetypeChanged" && m.MethodSig?.Params.Count == 1) &&
+                  phaseBaseType != null &&
+                  phaseBaseType.Fields.Any(f => f.Name.String == "m_LevelUpController"),
+                "dnlib confirms CharGenFeatureSelectorStateVM and CharGenClassPhaseVM batching targets");
+
+            Check(itemVmType != null &&
+                  itemVmType.Methods.Any(m => m.Name.String == "UpdateRecommendation" && m.MethodSig?.Params.Count == 0) &&
+                  itemVmType.Fields.Any(f => f.Name.String == "FeatureRecommendation") &&
+                  itemVmType.Fields.Any(f => f.Name.String == "m_FeatureRecommendationValue") &&
+                  itemVmType.Fields.Any(f => f.Name.String == "m_CanDropLevelupPlan") &&
+                  recVmType?.Fields.Any(f => f.Name.String == "Recommendation") == true &&
+                  selViewType != null &&
+                  selViewType.Methods.Any(m => m.Name.String == "OnSearchRequestChanged" && m.MethodSig?.Params.Count == 1) &&
+                  selViewType.Methods.Any(m => m.Name.String == "BindViewImplementation" && m.MethodSig?.Params.Count == 0),
+                "dnlib confirms RecommendationMarker reuse and search dedupe targets");
+        }
+
+        Check(FastCharGenAndLevelUp.ShouldSkipStationaryScrollUpdate(true, true, false) &&
+              !FastCharGenAndLevelUp.ShouldSkipStationaryScrollUpdate(true, true, true) &&
+              !FastCharGenAndLevelUp.ShouldSkipStationaryScrollUpdate(false, true, false) &&
+              !FastCharGenAndLevelUp.ShouldSkipStationaryScrollUpdate(true, false, false),
+            "FastCharGenAndLevelUp skips stationary VirtualList scrollbar-drag ticks when scroll value did not change");
+
+        Check(FastCharGenAndLevelUp.ShouldSuppressScrollValueSync(true, true, true) &&
+              !FastCharGenAndLevelUp.ShouldSuppressScrollValueSync(true, true, false) &&
+              !FastCharGenAndLevelUp.ShouldSuppressScrollValueSync(false, true, true) &&
+              !FastCharGenAndLevelUp.ShouldSuppressScrollValueSync(true, false, true),
+            "FastCharGenAndLevelUp suppresses competing UpdateScrollValue sync while scrollbar thumb is dragged");
+
+        Check(!FastCharGenAndLevelUp.IsMouseWheelScrollActive(1000L, 0L, 1000L, FastCharGenAndLevelUp.MouseWheelHoverCooldownMs) &&
+              FastCharGenAndLevelUp.IsMouseWheelScrollActive(1050L, 1000L, 1000L, FastCharGenAndLevelUp.MouseWheelHoverCooldownMs) &&
+              FastCharGenAndLevelUp.IsMouseWheelScrollActive(1299L, 1000L, 1000L, FastCharGenAndLevelUp.MouseWheelHoverCooldownMs) &&
+              !FastCharGenAndLevelUp.IsMouseWheelScrollActive(1300L, 1000L, 1000L, FastCharGenAndLevelUp.MouseWheelHoverCooldownMs) &&
+              !FastCharGenAndLevelUp.IsMouseWheelScrollActive(999L, 1000L, 1000L, FastCharGenAndLevelUp.MouseWheelHoverCooldownMs) &&
+              FastCharGenAndLevelUp.MouseWheelHoverCooldownMs < (int)(FastCharGenAndLevelUp.WheelHoverDebounceSeconds * 1000f) &&
+              FastCharGenAndLevelUp.SelectHoverDebounceSeconds(false) == FastCharGenAndLevelUp.HoverDebounceSeconds &&
+              FastCharGenAndLevelUp.SelectHoverDebounceSeconds(true) == FastCharGenAndLevelUp.WheelHoverDebounceSeconds,
+            "FastCharGenAndLevelUp.IsMouseWheelScrollActive and adaptive wheel debounce honor cushion invariants");
+
+        Check(FastCharGenAndLevelUp.ShouldSuppressPhasePointerExit(true, true, true) &&
+              !FastCharGenAndLevelUp.ShouldSuppressPhasePointerExit(true, true, false) &&
+              !FastCharGenAndLevelUp.ShouldSuppressPhasePointerExit(false, true, true) &&
+              !FastCharGenAndLevelUp.ShouldSuppressPhasePointerExit(true, false, true),
+            "FastCharGenAndLevelUp suppresses phase OnPointerExit only while wheel-scrolling");
+
+        var simBuffer = new System.Collections.ArrayList { "vis1", "off1", "vis2", null, "off2" };
+        int removedVis = FastCharGenAndLevelUp.FilterVisibleBufferEntries(simBuffer, new object(), (_, el) => el.ToString().StartsWith("vis", StringComparison.Ordinal));
+        Check(removedVis == 2 && simBuffer.Count == 3 &&
+              Equals(simBuffer[0], "off1") && simBuffer[1] == null && Equals(simBuffer[2], "off2") &&
+              FastCharGenAndLevelUp.FilterVisibleBufferEntries(null, new object(), (_, __) => true) == 0 &&
+              FastCharGenAndLevelUp.FilterVisibleBufferEntries(simBuffer, null, (_, __) => true) == 0,
+            "FastCharGenAndLevelUp.FilterVisibleBufferEntries removes only visible buffer entries safely");
+
+        object clsA = new object(), clsB = new object(), archA = new object(), archB = new object();
+        object unitA = new object(), unitB = new object(), stateA = new object(), ctrlA = new object();
+        Check(FastCharGenAndLevelUp.AreClassTooltipIdentitiesEqual(typeof(string), typeof(string), clsA, clsA, archA, archA, 2, 2, true, true, unitA, unitA, stateA, stateA, null, null, true, true, ctrlA, ctrlA, false, false) &&
+              !FastCharGenAndLevelUp.AreClassTooltipIdentitiesEqual(typeof(string), typeof(object), clsA, clsA, archA, archA, 2, 2, true, true, unitA, unitA, stateA, stateA, null, null, true, true, ctrlA, ctrlA, false, false) &&
+              !FastCharGenAndLevelUp.AreClassTooltipIdentitiesEqual(typeof(string), typeof(string), clsA, clsB, archA, archA, 2, 2, true, true, unitA, unitA, stateA, stateA, null, null, true, true, ctrlA, ctrlA, false, false) &&
+              !FastCharGenAndLevelUp.AreClassTooltipIdentitiesEqual(typeof(string), typeof(string), clsA, clsA, archA, archB, 2, 2, true, true, unitA, unitA, stateA, stateA, null, null, true, true, ctrlA, ctrlA, false, false) &&
+              !FastCharGenAndLevelUp.AreClassTooltipIdentitiesEqual(typeof(string), typeof(string), clsA, clsA, archA, archA, 2, 3, true, true, unitA, unitA, stateA, stateA, null, null, true, true, ctrlA, ctrlA, false, false) &&
+              !FastCharGenAndLevelUp.AreClassTooltipIdentitiesEqual(typeof(string), typeof(string), clsA, clsA, archA, archA, 2, 2, true, false, unitA, unitA, stateA, stateA, null, null, true, true, ctrlA, ctrlA, false, false) &&
+              !FastCharGenAndLevelUp.AreClassTooltipIdentitiesEqual(typeof(string), typeof(string), clsA, clsA, archA, archA, 2, 2, true, true, unitA, unitB, stateA, stateA, null, null, true, true, ctrlA, ctrlA, false, false) &&
+              !FastCharGenAndLevelUp.AreClassTooltipIdentitiesEqual(typeof(string), typeof(string), clsA, clsA, archA, archA, 2, 2, true, true, unitA, unitA, stateA, stateA, null, null, true, true, ctrlA, ctrlA, false, true),
+            "FastCharGenAndLevelUp.AreClassTooltipIdentitiesEqual distinguishes identical vs changed class tooltips");
+
+        Check(FastCharGenAndLevelUp.ShouldDeferImmediateHoverTooltip(true, true, true) &&
+              !FastCharGenAndLevelUp.ShouldDeferImmediateHoverTooltip(true, true, false) &&
+              !FastCharGenAndLevelUp.ShouldDeferImmediateHoverTooltip(false, true, true) &&
+              !FastCharGenAndLevelUp.ShouldDeferImmediateHoverTooltip(true, false, true),
+            "FastCharGenAndLevelUp defers immediate hover tooltips only while actively wheel-scrolling");
+
+        Check(FastCharGenAndLevelUp.ShouldSkipInfoSectionRebuild(true, true, true, false) &&
+              FastCharGenAndLevelUp.ShouldSkipInfoSectionRebuild(true, true, false, true) &&
+              !FastCharGenAndLevelUp.ShouldSkipInfoSectionRebuild(true, true, false, false) &&
+              !FastCharGenAndLevelUp.ShouldSkipInfoSectionRebuild(false, true, true, true) &&
+              !FastCharGenAndLevelUp.ShouldSkipInfoSectionRebuild(true, false, true, true),
+            "FastCharGenAndLevelUp skips redundant InfoSectionVM.SetTemplate double builds");
+
+        string uiDllPath = Path.Combine(Path.GetDirectoryName(gamePath), "Owlcat.Runtime.UI.dll");
+        string unirxDllPath = Path.Combine(Path.GetDirectoryName(gamePath), "Owlcat.Runtime.UniRx.dll");
+        Check(File.Exists(uiDllPath), "Owlcat.Runtime.UI.dll is available for VirtualList checks");
+        Check(File.Exists(unirxDllPath), "Owlcat.Runtime.UniRx.dll is available for DelayedInvoker checks");
+        using (var uiMod = ModuleDefMD.Load(uiDllPath))
+        {
+            TypeDef sbProv = uiMod.Find("Owlcat.Runtime.UI.VirtualListSystem.ScrollBarScrollProvider", false);
+            TypeDef dragTracker = uiMod.Find("Owlcat.Runtime.UI.VirtualListSystem.DragTracker", false);
+            TypeDef vlScroll = uiMod.Find("Owlcat.Runtime.UI.VirtualListSystem.VirtualListScroll", false);
+            TypeDef vlElement = uiMod.Find("Owlcat.Runtime.UI.VirtualListSystem.VirtualListElement", false);
+            TypeDef vlWalker = uiMod.Find("Owlcat.Runtime.UI.VirtualListSystem.VirtualListElementsWalker", false);
+            TypeDef vlEngineIface = uiMod.Find("Owlcat.Runtime.UI.VirtualListSystem.IVirtualListLayoutEngine", false);
+            TypeDef vlPadding = uiMod.Find("Owlcat.Runtime.UI.VirtualListSystem.VirtualListLayoutPadding", false);
+            TypeDef vlExt = uiMod.Find("Owlcat.Runtime.UI.VirtualListSystem.VirtualListLayoutSettingsExtensions", false);
+            TypeDef scrollHandler = uiMod.Find("Owlcat.Runtime.UI.VirtualListSystem.ScrollHandler", false);
+            TypeDef hasVm = uiMod.Find("Owlcat.Runtime.UI.MVVM.IHasViewModel", false);
+
+            Check(sbProv?.Methods.Any(m => m.Name.String == "ScrollUpdated" && m.MethodSig?.Params.Count == 0) == true &&
+                  sbProv?.Fields.Any(f => f.Name.String == "m_ScrollValueUpdated") == true &&
+                  sbProv?.Fields.Any(f => f.Name.String == "m_ScrollbarDragTracker") == true &&
+                  dragTracker?.Fields.Any(f => f.Name.String == "m_IsDragged") == true &&
+                  vlScroll?.Methods.Any(m => m.Name.String == "UpdateScrollValue" && m.MethodSig?.Params.Count == 0) == true &&
+                  vlScroll?.Methods.Any(m => m.Name.String == "SetContentPosition" && m.MethodSig?.Params.Count == 1) == true &&
+                  vlScroll?.Fields.Any(f => f.Name.String == "m_ScrollProviders") == true &&
+                  vlScroll?.Fields.Any(f => f.Name.String == "m_Content") == true &&
+                  vlScroll?.Fields.Any(f => f.Name.String == "m_Settings") == true &&
+                  vlElement?.Methods.Any(m => m.Name.String == "UpdateViewRectTransform" && m.MethodSig?.Params.Count == 0) == true &&
+                  vlElement?.Methods.Any(m => m.Name.String == "DetachView" && m.MethodSig?.Params.Count == 0) == true &&
+                  vlWalker?.Methods.Any(m => m.Name.String == "UpdateUsually" && m.MethodSig?.Params.Count == 0) == true &&
+                  vlWalker?.Fields.Any(f => f.Name.String == "m_Buffer") == true &&
+                  vlWalker?.Fields.Any(f => f.Name.String == "m_LayoutEngine") == true &&
+                  vlEngineIface?.Methods.Any(m => m.Name.String == "IsInFieldOfView" && m.MethodSig?.Params.Count == 1) == true &&
+                  vlPadding?.Fields.Any(f => f.Name.String == "Left") == true &&
+                  vlPadding?.Fields.Any(f => f.Name.String == "Right") == true &&
+                  vlPadding?.Fields.Any(f => f.Name.String == "Top") == true &&
+                  vlPadding?.Fields.Any(f => f.Name.String == "Bottom") == true &&
+                  vlExt?.Methods.Any(m => m.Name.String == "GetVector2FromFloat" && m.MethodSig?.Params.Count == 2) == true &&
+                  scrollHandler?.Methods.Any(m => m.Name.String == "OnScroll" && m.MethodSig?.Params.Count == 1) == true &&
+                  hasVm?.Methods.Any(m => m.Name.String == "GetViewModel" && m.MethodSig?.Params.Count == 0) == true,
+                "dnlib confirms VirtualList, ScrollHandler, and IHasViewModel targets");
+        }
+        using (var unirxMod = ModuleDefMD.Load(unirxDllPath))
+        {
+            TypeDef delayedInvoker = unirxMod.Find("Owlcat.Runtime.UniRx.DelayedInvoker", false);
+            Check(delayedInvoker?.Methods.Any(m => m.Name.String == "InvokeInTime" && m.MethodSig?.Params.Count == 3) == true,
+                "dnlib confirms DelayedInvoker.InvokeInTime(Action, float, bool) target");
+        }
+        using (var gameMod = ModuleDefMD.Load(gamePath))
+        {
+            TypeDef scrollRectExt = gameMod.Find("Kingmaker.UI.Common.ScrollRectExtended", false);
+            TypeDef classView = gameMod.Find("Kingmaker.UI.MVVM._PCView.CharGen.Phases.Class.CharGenClassSelectorItemPCView", false);
+            TypeDef classItemVm = gameMod.Find("Kingmaker.UI.MVVM._VM.CharGen.Phases.Class.CharGenClassSelectorItemVM", false);
+            TypeDef featureView = gameMod.Find("Kingmaker.UI.MVVM._PCView.CharGen.Phases.FeatureSelector.CharGenFeatureSelectorItemPCView", false);
+            TypeDef featureItemVm = gameMod.Find("Kingmaker.UI.MVVM._VM.CharGen.Phases.FeatureSelector.CharGenFeatureSelectorItemVM", false);
+            TypeDef spellView = gameMod.Find("Kingmaker.UI.MVVM._PCView.CharGen.Phases.Spells.CharGenSpellSelectorItemPCView", false);
+            TypeDef spellItemVm = gameMod.Find("Kingmaker.UI.MVVM._VM.CharGen.Phases.Spells.CharGenSpellSelectorItemVM", false);
+            TypeDef raceView = gameMod.Find("Kingmaker.UI.MVVM._PCView.CharGen.Phases.Race.CharGenRaceSelectorItemPCView", false);
+            TypeDef raceItemVm = gameMod.Find("Kingmaker.UI.MVVM._VM.CharGen.Phases.Race.CharGenRaceSelectorItemVM", false);
+            TypeDef infoSectionVm = gameMod.Find("Kingmaker.UI.MVVM._VM.InfoWindow.InfoSectionVM", false);
+            TypeDef infoBaseVm = gameMod.Find("Kingmaker.UI.MVVM._VM.InfoWindow.InfoBaseVM", false);
+            TypeDef classPhaseView = gameMod.Find("Kingmaker.UI.MVVM._PCView.CharGen.Phases.Class.CharGenClassPhaseDetailedPCView", false);
+            TypeDef featurePhaseView = gameMod.Find("Kingmaker.UI.MVVM._PCView.CharGen.Phases.FeatureSelector.CharGenFeatureSelectorPhaseDetailedPCView", false);
+            TypeDef racePhaseView = gameMod.Find("Kingmaker.UI.MVVM._PCView.CharGen.Phases.Race.CharGenRacePhaseDetailedPCView", false);
+            TypeDef tooltipLevelUp = gameMod.Find("Kingmaker.UI.MVVM._VM.Tooltip.Templates.TooltipTemplateLevelUp", false);
+            TypeDef levelUpInfo = gameMod.Find("Kingmaker.UI.MVVM._VM.Tooltip.Templates.LevelUpInformation", false);
+            TypeDef classInfo = gameMod.Find("Kingmaker.UI.MVVM._VM.Tooltip.Templates.ClassInformation", false);
+            TypeDef classBuildInfo = gameMod.Find("Kingmaker.UI.MVVM._VM.Tooltip.Templates.ClassBuildInformation", false);
+
+            Check(scrollRectExt?.Methods.Any(m => m.Name.String == "OnScroll" && m.MethodSig?.Params.Count == 1) == true &&
+                  classView?.Methods.Any(m => m.Name.String == "OnPointerEnter" && m.MethodSig?.Params.Count == 1) == true &&
+                  classView?.Methods.Any(m => m.Name.String == "OnPointerExit" && m.MethodSig?.Params.Count == 1) == true &&
+                  classView?.Fields.Any(f => f.Name.String == "m_PointerIsHover") == true &&
+                  classView?.Fields.Any(f => f.Name.String == "m_TooltipDelay") == true &&
+                  classItemVm?.Methods.Any(m => m.Name.String == "UpdateTooltipTemplate" && m.MethodSig?.Params.Count == 0) == true &&
+                  featureView?.Methods.Any(m => m.Name.String == "OnPointerEnter" && m.MethodSig?.Params.Count == 1) == true &&
+                  featureItemVm?.Methods.Any(m => m.Name.String == "TryShowTooltip" && m.MethodSig?.Params.Count == 0) == true &&
+                  spellView?.Methods.Any(m => m.Name.String == "OnPointerEnter" && m.MethodSig?.Params.Count == 1) == true &&
+                  spellItemVm?.Methods.Any(m => m.Name.String == "TryShowTooltip" && m.MethodSig?.Params.Count == 0) == true &&
+                  raceView?.Methods.Any(m => m.Name.String == "OnPointerEnter" && m.MethodSig?.Params.Count == 1) == true &&
+                  raceItemVm?.Methods.Any(m => m.Name.String == "TryShowTooltip" && m.MethodSig?.Params.Count == 0) == true &&
+                  classPhaseView?.Methods.Any(m => m.Name.String == "OnPointerExit" && m.MethodSig?.Params.Count == 1) == true &&
+                  featurePhaseView?.Methods.Any(m => m.Name.String == "OnPointerExit" && m.MethodSig?.Params.Count == 1) == true &&
+                  racePhaseView?.Methods.Any(m => m.Name.String == "OnPointerExit" && m.MethodSig?.Params.Count == 1) == true &&
+                  infoSectionVm?.Methods.Any(m => m.Name.String == "SetTemplate" && m.MethodSig?.Params.Count == 1) == true &&
+                  infoSectionVm?.Fields.Any(f => f.Name.String == "m_TooltipTemplate") == true &&
+                  infoSectionVm?.Methods.Any(m => m.Name.String == "get_InfoVM") == true &&
+                  infoBaseVm?.Methods.Any(m => m.Name.String == "get_MainTemplate") == true &&
+                  tooltipLevelUp?.Fields.Any(f => f.Name.String == "LevelupInfo") == true &&
+                  levelUpInfo?.Fields.Any(f => f.Name.String == "Unit") == true &&
+                  levelUpInfo?.Fields.Any(f => f.Name.String == "LevelUpState") == true &&
+                  levelUpInfo?.Fields.Any(f => f.Name.String == "ParentFeatureSelection") == true &&
+                  classInfo?.Fields.Any(f => f.Name.String == "Class") == true &&
+                  classInfo?.Fields.Any(f => f.Name.String == "Archetype") == true &&
+                  classInfo?.Fields.Any(f => f.Name.String == "ClassLevel") == true &&
+                  classInfo?.Fields.Any(f => f.Name.String == "PrerequisitesDone") == true &&
+                  classBuildInfo?.Fields.Any(f => f.Name.String == "LevelUpController") == true &&
+                  classBuildInfo?.Fields.Any(f => f.Name.String == "ShowAutoLevelup") == true,
+                "dnlib confirms CharGen hover tooltip debounce, phase OnPointerExit, and InfoSectionVM semantic dedup targets");
+        }
+
+        Type sbProvType = HarmonyLib.AccessTools.TypeByName("Owlcat.Runtime.UI.VirtualListSystem.ScrollBarScrollProvider")
+            ?? Type.GetType("Owlcat.Runtime.UI.VirtualListSystem.ScrollBarScrollProvider, Owlcat.Runtime.UI", false);
+        Type vlScrollType = HarmonyLib.AccessTools.TypeByName("Owlcat.Runtime.UI.VirtualListSystem.VirtualListScroll")
+            ?? Type.GetType("Owlcat.Runtime.UI.VirtualListSystem.VirtualListScroll, Owlcat.Runtime.UI", false);
+        Type vlElementType = HarmonyLib.AccessTools.TypeByName("Owlcat.Runtime.UI.VirtualListSystem.VirtualListElement")
+            ?? Type.GetType("Owlcat.Runtime.UI.VirtualListSystem.VirtualListElement, Owlcat.Runtime.UI", false);
+        Type vlWalkerType = HarmonyLib.AccessTools.TypeByName("Owlcat.Runtime.UI.VirtualListSystem.VirtualListElementsWalker")
+            ?? Type.GetType("Owlcat.Runtime.UI.VirtualListSystem.VirtualListElementsWalker, Owlcat.Runtime.UI", false);
+        Type scrollHandlerRtType = HarmonyLib.AccessTools.TypeByName("Owlcat.Runtime.UI.VirtualListSystem.ScrollHandler")
+            ?? Type.GetType("Owlcat.Runtime.UI.VirtualListSystem.ScrollHandler, Owlcat.Runtime.UI", false);
+        Type scrollRectExtRtType = HarmonyLib.AccessTools.TypeByName("Kingmaker.UI.Common.ScrollRectExtended");
+        Type classViewRtType = HarmonyLib.AccessTools.TypeByName("Kingmaker.UI.MVVM._PCView.CharGen.Phases.Class.CharGenClassSelectorItemPCView");
+        Type featureViewRtType = HarmonyLib.AccessTools.TypeByName("Kingmaker.UI.MVVM._PCView.CharGen.Phases.FeatureSelector.CharGenFeatureSelectorItemPCView");
+        Type spellViewRtType = HarmonyLib.AccessTools.TypeByName("Kingmaker.UI.MVVM._PCView.CharGen.Phases.Spells.CharGenSpellSelectorItemPCView");
+        Type raceViewRtType = HarmonyLib.AccessTools.TypeByName("Kingmaker.UI.MVVM._PCView.CharGen.Phases.Race.CharGenRaceSelectorItemPCView");
+        Type classPhaseRtType = HarmonyLib.AccessTools.TypeByName("Kingmaker.UI.MVVM._PCView.CharGen.Phases.Class.CharGenClassPhaseDetailedPCView");
+        Type featurePhaseRtType = HarmonyLib.AccessTools.TypeByName("Kingmaker.UI.MVVM._PCView.CharGen.Phases.FeatureSelector.CharGenFeatureSelectorPhaseDetailedPCView");
+        Type racePhaseRtType = HarmonyLib.AccessTools.TypeByName("Kingmaker.UI.MVVM._PCView.CharGen.Phases.Race.CharGenRacePhaseDetailedPCView");
+        Type infoSectionRtType = HarmonyLib.AccessTools.TypeByName("Kingmaker.UI.MVVM._VM.InfoWindow.InfoSectionVM");
+
+        var scrollUpdatedMethod = HarmonyLib.AccessTools.DeclaredMethod(sbProvType, "ScrollUpdated", Type.EmptyTypes);
+        var updateScrollValueMethod = HarmonyLib.AccessTools.DeclaredMethod(vlScrollType, "UpdateScrollValue", Type.EmptyTypes);
+        var setContentPositionMethod = HarmonyLib.AccessTools.DeclaredMethod(vlScrollType, "SetContentPosition", new[] { typeof(float) });
+        var updateViewRectMethod = HarmonyLib.AccessTools.DeclaredMethod(vlElementType, "UpdateViewRectTransform", Type.EmptyTypes);
+        var updateUsuallyMethod = HarmonyLib.AccessTools.DeclaredMethod(vlWalkerType, "UpdateUsually", Type.EmptyTypes);
+        var shOnScrollMethod = scrollHandlerRtType?.GetMethods(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.DeclaredOnly).FirstOrDefault(m => m.Name == "OnScroll" && m.GetParameters().Length == 1);
+        var srOnScrollMethod = scrollRectExtRtType?.GetMethods(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.DeclaredOnly).FirstOrDefault(m => m.Name == "OnScroll" && m.GetParameters().Length == 1);
+        var clsEnterMethod = classViewRtType?.GetMethods(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.DeclaredOnly).FirstOrDefault(m => m.Name == "OnPointerEnter" && m.GetParameters().Length == 1);
+        var clsExitMethod = classViewRtType?.GetMethods(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.DeclaredOnly).FirstOrDefault(m => m.Name == "OnPointerExit" && m.GetParameters().Length == 1);
+        var detachViewMethod = HarmonyLib.AccessTools.DeclaredMethod(vlElementType, "DetachView", Type.EmptyTypes);
+        var featEnterMethod = featureViewRtType?.GetMethods(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.DeclaredOnly).FirstOrDefault(m => m.Name == "OnPointerEnter" && m.GetParameters().Length == 1);
+        var spellEnterMethod = spellViewRtType?.GetMethods(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.DeclaredOnly).FirstOrDefault(m => m.Name == "OnPointerEnter" && m.GetParameters().Length == 1);
+        var raceEnterMethod = raceViewRtType?.GetMethods(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.DeclaredOnly).FirstOrDefault(m => m.Name == "OnPointerEnter" && m.GetParameters().Length == 1);
+        var classPhaseExitMethod = classPhaseRtType?.GetMethods(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.DeclaredOnly).FirstOrDefault(m => m.Name == "OnPointerExit" && m.GetParameters().Length == 1);
+        var featurePhaseExitMethod = featurePhaseRtType?.GetMethods(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.DeclaredOnly).FirstOrDefault(m => m.Name == "OnPointerExit" && m.GetParameters().Length == 1);
+        var racePhaseExitMethod = racePhaseRtType?.GetMethods(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.DeclaredOnly).FirstOrDefault(m => m.Name == "OnPointerExit" && m.GetParameters().Length == 1);
+        var setTemplateMethod = infoSectionRtType?.GetMethods(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.DeclaredOnly).FirstOrDefault(m => m.Name == "SetTemplate" && m.GetParameters().Length == 1);
+
+        bool charGenInstalled = FastCharGenAndLevelUp.Initialize(null, true);
+        if (!charGenInstalled) Console.Error.WriteLine("FastCharGenAndLevelUp.Initialize failed: " + FastCharGenAndLevelUp.LastError);
+        Check(charGenInstalled, "FastCharGenAndLevelUp installs offline against Assembly-CSharp");
+        try
+        {
+            Check(FastCharGenAndLevelUp.HasPatch && FastCharGenAndLevelUp.Enabled &&
+                  FastCharGenAndLevelUp.VirtualListPatched && FastCharGenAndLevelUp.HoverTooltipPatched &&
+                  FastCharGenAndLevelUp.InfoSectionDedupPatched && FastCharGenAndLevelUp.Faults == 0 &&
+                  HarmonyLib.Harmony.GetPatchInfo(scrollUpdatedMethod)?.Prefixes.Any(p => p.owner == FastCharGenAndLevelUp.Owner) == true &&
+                  HarmonyLib.Harmony.GetPatchInfo(updateScrollValueMethod)?.Prefixes.Any(p => p.owner == FastCharGenAndLevelUp.Owner) == true &&
+                  HarmonyLib.Harmony.GetPatchInfo(setContentPositionMethod)?.Prefixes.Any(p => p.owner == FastCharGenAndLevelUp.Owner) == true &&
+                  HarmonyLib.Harmony.GetPatchInfo(updateViewRectMethod)?.Prefixes.Any(p => p.owner == FastCharGenAndLevelUp.Owner) == true &&
+                  HarmonyLib.Harmony.GetPatchInfo(updateUsuallyMethod)?.Prefixes.Any(p => p.owner == FastCharGenAndLevelUp.Owner) == true &&
+                  HarmonyLib.Harmony.GetPatchInfo(shOnScrollMethod)?.Prefixes.Any(p => p.owner == FastCharGenAndLevelUp.Owner) == true &&
+                  HarmonyLib.Harmony.GetPatchInfo(srOnScrollMethod)?.Prefixes.Any(p => p.owner == FastCharGenAndLevelUp.Owner) == true &&
+                  HarmonyLib.Harmony.GetPatchInfo(clsEnterMethod)?.Prefixes.Any(p => p.owner == FastCharGenAndLevelUp.Owner) == true &&
+                  HarmonyLib.Harmony.GetPatchInfo(clsExitMethod)?.Postfixes.Any(p => p.owner == FastCharGenAndLevelUp.Owner) == true &&
+                  HarmonyLib.Harmony.GetPatchInfo(detachViewMethod)?.Postfixes.Any(p => p.owner == FastCharGenAndLevelUp.Owner) == true &&
+                  HarmonyLib.Harmony.GetPatchInfo(featEnterMethod)?.Prefixes.Any(p => p.owner == FastCharGenAndLevelUp.Owner) == true &&
+                  HarmonyLib.Harmony.GetPatchInfo(spellEnterMethod)?.Prefixes.Any(p => p.owner == FastCharGenAndLevelUp.Owner) == true &&
+                  HarmonyLib.Harmony.GetPatchInfo(raceEnterMethod)?.Prefixes.Any(p => p.owner == FastCharGenAndLevelUp.Owner) == true &&
+                  HarmonyLib.Harmony.GetPatchInfo(classPhaseExitMethod)?.Prefixes.Any(p => p.owner == FastCharGenAndLevelUp.Owner) == true &&
+                  HarmonyLib.Harmony.GetPatchInfo(featurePhaseExitMethod)?.Prefixes.Any(p => p.owner == FastCharGenAndLevelUp.Owner) == true &&
+                  HarmonyLib.Harmony.GetPatchInfo(racePhaseExitMethod)?.Prefixes.Any(p => p.owner == FastCharGenAndLevelUp.Owner) == true &&
+                  HarmonyLib.Harmony.GetPatchInfo(setTemplateMethod)?.Prefixes.Any(p => p.owner == FastCharGenAndLevelUp.Owner) == true,
+                "FastCharGenAndLevelUp Harmony patches (VirtualList, UpdateUsually, HoverDebounce, PhaseExit, InfoDedup) attach cleanly");
+            FastCharGenAndLevelUp.Configure(false);
+            Check(!FastCharGenAndLevelUp.Enabled, "FastCharGenAndLevelUp Configure(false) disables runtime optimization");
+            FastCharGenAndLevelUp.Toggle(false);
+            Check(!FastCharGenAndLevelUp.RuntimeOn, "FastCharGenAndLevelUp Toggle(false) disables runtime gate");
+            FastCharGenAndLevelUp.Toggle(true);
+        }
+        finally { FastCharGenAndLevelUp.Unload(); }
+        Check(!FastCharGenAndLevelUp.HasPatch && !FastCharGenAndLevelUp.VirtualListPatched &&
+              !FastCharGenAndLevelUp.HoverTooltipPatched && !FastCharGenAndLevelUp.InfoSectionDedupPatched &&
+              HarmonyLib.Harmony.GetPatchInfo(scrollUpdatedMethod)?.Owners.Contains(FastCharGenAndLevelUp.Owner) != true &&
+              HarmonyLib.Harmony.GetPatchInfo(updateScrollValueMethod)?.Owners.Contains(FastCharGenAndLevelUp.Owner) != true &&
+              HarmonyLib.Harmony.GetPatchInfo(setContentPositionMethod)?.Owners.Contains(FastCharGenAndLevelUp.Owner) != true &&
+              HarmonyLib.Harmony.GetPatchInfo(updateViewRectMethod)?.Owners.Contains(FastCharGenAndLevelUp.Owner) != true &&
+              HarmonyLib.Harmony.GetPatchInfo(updateUsuallyMethod)?.Owners.Contains(FastCharGenAndLevelUp.Owner) != true &&
+              HarmonyLib.Harmony.GetPatchInfo(shOnScrollMethod)?.Owners.Contains(FastCharGenAndLevelUp.Owner) != true &&
+              HarmonyLib.Harmony.GetPatchInfo(srOnScrollMethod)?.Owners.Contains(FastCharGenAndLevelUp.Owner) != true &&
+              HarmonyLib.Harmony.GetPatchInfo(clsEnterMethod)?.Owners.Contains(FastCharGenAndLevelUp.Owner) != true &&
+              HarmonyLib.Harmony.GetPatchInfo(clsExitMethod)?.Owners.Contains(FastCharGenAndLevelUp.Owner) != true &&
+              HarmonyLib.Harmony.GetPatchInfo(detachViewMethod)?.Owners.Contains(FastCharGenAndLevelUp.Owner) != true &&
+              HarmonyLib.Harmony.GetPatchInfo(featEnterMethod)?.Owners.Contains(FastCharGenAndLevelUp.Owner) != true &&
+              HarmonyLib.Harmony.GetPatchInfo(spellEnterMethod)?.Owners.Contains(FastCharGenAndLevelUp.Owner) != true &&
+              HarmonyLib.Harmony.GetPatchInfo(raceEnterMethod)?.Owners.Contains(FastCharGenAndLevelUp.Owner) != true &&
+              HarmonyLib.Harmony.GetPatchInfo(classPhaseExitMethod)?.Owners.Contains(FastCharGenAndLevelUp.Owner) != true &&
+              HarmonyLib.Harmony.GetPatchInfo(featurePhaseExitMethod)?.Owners.Contains(FastCharGenAndLevelUp.Owner) != true &&
+              HarmonyLib.Harmony.GetPatchInfo(racePhaseExitMethod)?.Owners.Contains(FastCharGenAndLevelUp.Owner) != true &&
+              HarmonyLib.Harmony.GetPatchInfo(setTemplateMethod)?.Owners.Contains(FastCharGenAndLevelUp.Owner) != true,
+            "FastCharGenAndLevelUp.Unload removes all Harmony patches cleanly");
+        FastCharGenAndLevelUp.Configure(false);
+
+        Check(new Configuration().FastCharGenAndLevelUp, "Configuration.FastCharGenAndLevelUp defaults to true");
+        var cfgCharGenOnly = CreateAllLoadFlagsOff(); cfgCharGenOnly.FastCharGenAndLevelUp = true;
+        Check(PerformanceImprove.Main.AnyLoadFeatureEnabled(cfgCharGenOnly), "FastCharGenAndLevelUp alone activates LoadCleanup slot");
+    }
+
+    private static void RunFastBlueprintLoadingChecks(string gamePath)
+    {
+        Check(FastBlueprintLoading.ShouldUseInMemoryPack(true, true, 16000, 240_000_000L) &&
+              FastBlueprintLoading.ShouldUseInMemoryPack(true, true, 32422, FastBlueprintLoading.MaxPackBytes) &&
+              !FastBlueprintLoading.ShouldUseInMemoryPack(false, true, 32422, 240_000_000L) &&
+              !FastBlueprintLoading.ShouldUseInMemoryPack(true, false, 32422, 240_000_000L) &&
+              !FastBlueprintLoading.ShouldUseInMemoryPack(true, true, 15999, 240_000_000L) &&
+              !FastBlueprintLoading.ShouldUseInMemoryPack(true, true, 32422, 0L) &&
+              !FastBlueprintLoading.ShouldUseInMemoryPack(true, true, 32422, FastBlueprintLoading.MaxPackBytes + 1L),
+            "FastBlueprintLoading enforces >= 16 GB RAM and bounded pack size for in-memory buffer");
+
+        var pubObj = FastBlueprintLoading.CreateCompiledFactory(typeof(DummyPublicCtorObj))() as DummyPublicCtorObj;
+        var privObj = FastBlueprintLoading.CreateCompiledFactory(typeof(DummyPrivateCtorObj))() as DummyPrivateCtorObj;
+        object boxedVal = FastBlueprintLoading.CreateCompiledFactory(typeof(DummyStructObj))();
+        Check(pubObj != null && pubObj.Value == 42 &&
+              privObj != null &&
+              boxedVal is DummyStructObj ds && ds.X == 0,
+            "FastBlueprintLoading.CreateCompiledFactory instantiates public-ctor, private-ctor, and struct types cleanly");
+
+        Check(FastBlueprintLoading.IsEncyclopediaTagCandidate(
+                  typeof(DescriptionTools),
+                  typeof(DescriptionTools).GetMethod("TagEncyclopediaEntries", new[] { typeof(string) })) &&
+              !FastBlueprintLoading.IsEncyclopediaTagCandidate(
+                  typeof(SurrogateTagTools),
+                  typeof(SurrogateTagTools).GetMethod("TagEncyclopediaEntries", new[] { typeof(string) })) &&
+              !FastBlueprintLoading.IsEncyclopediaTagCandidate(
+                  typeof(DescriptionTools),
+                  typeof(DescriptionTools).GetMethod("TagEncyclopediaEntries", new[] { typeof(string), typeof(int) })) &&
+              !FastBlueprintLoading.IsEncyclopediaTagCandidate(
+                  typeof(DescriptionTools),
+                  typeof(DescriptionTools).GetMethod("InstanceMethod", new[] { typeof(string) })),
+            "FastBlueprintLoading identifies exact static TagEncyclopediaEntries(string) mod candidates");
+
+        using (var mod = ModuleDefMD.Load(gamePath))
+        {
+            TypeDef rbsType = mod.Find("Kingmaker.Blueprints.JsonSystem.BinaryFormat.ReflectionBasedSerializer", false);
+            TypeDef psType = mod.Find("Kingmaker.Blueprints.JsonSystem.BinaryFormat.PrimitiveSerializer", false);
+            TypeDef cacheType = mod.Find("Kingmaker.Blueprints.JsonSystem.BlueprintsCache", false);
+            TypeDef cacheEntryType = cacheType?.NestedTypes.FirstOrDefault(t => t.Name.String == "BlueprintCacheEntry");
+            TypeDef menuType = mod.Find("Kingmaker.MainMenu", false);
+
+            Check(rbsType?.Methods.Any(m => m.Name.String == "CreateObject" && m.MethodSig?.Params.Count == 1) == true &&
+                  psType?.Methods.Any(m => m.Name.String == "BlueprintReference" && m.MethodSig?.Params.Count == 2) == true &&
+                  psType?.Methods.Any(m => m.Name.String == "ReadType" && m.MethodSig?.Params.Count == 0) == true &&
+                  psType?.Fields.Any(f => f.Name.String == "m_Reader") == true &&
+                  psType?.Fields.Any(f => f.Name.String == "m_GuidBuffer") == true &&
+                  cacheType?.Methods.Any(m => m.Name.String == "Init" && m.MethodSig?.Params.Count == 0) == true &&
+                  cacheType?.Methods.Any(m => m.Name.String == "Load" && m.MethodSig?.Params.Count == 1) == true &&
+                  cacheType?.Methods.Any(m => m.Name.String == "AddCachedBlueprint" && m.MethodSig?.Params.Count == 2) == true &&
+                  cacheType?.Methods.Any(m => m.Name.String == "RemoveCachedBlueprint" && m.MethodSig?.Params.Count == 1) == true &&
+                  cacheType?.Fields.Any(f => f.Name.String == "m_Lock") == true &&
+                  cacheType?.Fields.Any(f => f.Name.String == "m_LoadedBlueprints") == true &&
+                  cacheEntryType?.Fields.Any(f => f.Name.String == "Offset") == true &&
+                  cacheEntryType?.Fields.Any(f => f.Name.String == "Blueprint") == true &&
+                  menuType?.Methods.Any(m => m.Name.String == "Start" && m.MethodSig?.Params.Count == 0) == true,
+                "dnlib confirms ReflectionBasedSerializer, PrimitiveSerializer, BlueprintsCache, BlueprintCacheEntry, and MainMenu targets");
+        }
+
+        bool bpInstalled = FastBlueprintLoading.Initialize(null, true);
+        if (!bpInstalled) Console.Error.WriteLine("FastBlueprintLoading.Initialize failed: " + FastBlueprintLoading.LastError);
+        Check(bpInstalled, "FastBlueprintLoading installs offline against Assembly-CSharp");
+        try
+        {
+            Check(FastBlueprintLoading.HasPatch && FastBlueprintLoading.Enabled && FastBlueprintLoading.Faults == 0,
+                "FastBlueprintLoading Harmony patches attach cleanly");
+
+            var fakeCache = new Kingmaker.Blueprints.JsonSystem.BlueprintsCache();
+            var existingBp = new FakeFeatureBp();
+            var guid1 = BlueprintGuid.NewGuid();
+            var guid2 = BlueprintGuid.NewGuid();
+            FastBlueprintLoading.SetLoadedEntry(fakeCache, guid1, 123u, existingBp);
+            FastBlueprintLoading.SetLoadedEntry(fakeCache, guid2, 456u, null);
+            Check(FastBlueprintLoading.TryGetLoadedEntry(fakeCache, guid1, out uint off1, out SimpleBlueprint bp1) &&
+                  off1 == 123u &&
+                  ReferenceEquals(bp1, existingBp),
+                "FastBlueprintLoading.TryGetLoadedEntry returns pre-loaded singleton blueprint without duplicating it");
+            Check(FastBlueprintLoading.TryGetLoadedEntry(fakeCache, guid2, out uint off2, out SimpleBlueprint bp2) &&
+                  off2 == 456u &&
+                  bp2 == null &&
+                  !FastBlueprintLoading.TryGetLoadedEntry(fakeCache, BlueprintGuid.NewGuid(), out _, out _),
+                "FastBlueprintLoading.TryGetLoadedEntry distinguishes unloaded offset entries and missing GUIDs");
+
+            FastBlueprintLoading.Configure(false);
+            Check(!FastBlueprintLoading.Enabled, "FastBlueprintLoading Configure(false) disables optimization");
+            FastBlueprintLoading.Toggle(false);
+            Check(!FastBlueprintLoading.RuntimeOn, "FastBlueprintLoading Toggle(false) turns off runtime gate");
+            FastBlueprintLoading.Toggle(true);
+        }
+        finally { FastBlueprintLoading.Unload(); }
+        Check(!FastBlueprintLoading.HasPatch, "FastBlueprintLoading.Unload removes Harmony patches");
+        FastBlueprintLoading.Configure(false);
+
+        Check(new Configuration().FastBlueprintLoading, "Configuration.FastBlueprintLoading defaults to true");
+        var cfgBpOnly = CreateAllLoadFlagsOff(); cfgBpOnly.FastBlueprintLoading = true;
+        Check(PerformanceImprove.Main.AnyLoadFeatureEnabled(cfgBpOnly), "FastBlueprintLoading alone activates LoadCleanup slot");
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void InvokeGcCollectForTest() => GC.Collect();
+
+    private static void RunSaveGcAndDistantProbeChecks(string gamePath)
+    {
+        Check(SaveGcSkip.ShouldSkipSaveGc(true, true, true),
+            "SaveGcSkip skips GC.Collect only when enabled, runtime on, and inside SaveRoutine tick");
+        Check(!SaveGcSkip.ShouldSkipSaveGc(false, true, true) &&
+              !SaveGcSkip.ShouldSkipSaveGc(true, false, true) &&
+              !SaveGcSkip.ShouldSkipSaveGc(true, true, false),
+            "SaveGcSkip never skips GC.Collect outside active enabled save tick");
+
+        bool[] mask1 = FastReflectionBake.SelectNearProbeIndices(
+            new[] { 4000f, 100f, 5000f, float.PositiveInfinity, 900f },
+            60f * 60f,
+            2);
+        Check(mask1.SequenceEqual(new[] { false, true, false, false, true }),
+            "FastReflectionBake selects probes within radius and ignores infinite non-realtime probes");
+
+        bool[] mask2 = FastReflectionBake.SelectNearProbeIndices(
+            new[] { 10000f, 5000f, 9000f, 6000f },
+            60f * 60f,
+            2);
+        Check(mask2.SequenceEqual(new[] { false, true, false, true }),
+            "FastReflectionBake guarantees nearest minCount probes even when all are beyond radius");
+
+        using (var mod = ModuleDefMD.Load(gamePath))
+        {
+            TypeDef saveMgrType = mod.Find("Kingmaker.EntitySystem.Persistence.SaveManager", false);
+            TypeDef saveRoutineType = saveMgrType?.NestedTypes.FirstOrDefault(t => t.Name.String.StartsWith("<SaveRoutine>"));
+            MethodDef moveNext = saveRoutineType?.Methods.FirstOrDefault(m => m.Name.String == "MoveNext");
+            int gcCalls = moveNext?.Body?.Instructions.Count(i =>
+                i.OpCode.Code == Code.Call && i.Operand is IMethod m && m.FullName == "System.Void System.GC::Collect()") ?? 0;
+            Check(gcCalls == 1, "dnlib confirms SaveRoutine.MoveNext has exactly one GC.Collect() call");
+
+            TypeDef loadingType = mod.Find("Kingmaker.EntitySystem.Persistence.LoadingProcess", false);
+            Check(loadingType?.Methods.Any(m => m.Name.String == "TickLoading" && m.MethodSig?.Params.Count == 0) == true &&
+                  loadingType?.Fields.Any(f => f.Name.String == "m_CurrentLoadingProcess") == true,
+                "dnlib confirms LoadingProcess.TickLoading and m_CurrentLoadingProcess targets");
+
+            TypeDef lightType = mod.Find("Kingmaker.Visual.DayNightCycle.LightController", false);
+            TypeDef bakingProbeType = lightType?.NestedTypes.FirstOrDefault(t => t.Name.String == "BakingProbe");
+            Check(lightType?.Methods.Any(m => m.Name.String == "get_IsProbeBaking") == true &&
+                  bakingProbeType?.Fields.Any(f => f.Name.String == "m_Probe") == true,
+                "dnlib confirms LightController.get_IsProbeBaking and BakingProbe.m_Probe");
+        }
+
+        var gcCollectMethod = HarmonyLib.AccessTools.Method(typeof(GC), nameof(GC.Collect), Type.EmptyTypes);
+        var loadingTickMethod = HarmonyLib.AccessTools.Method(
+            HarmonyLib.AccessTools.TypeByName("Kingmaker.EntitySystem.Persistence.LoadingProcess"),
+            "TickLoading",
+            Type.EmptyTypes);
+        bool saveGcInstalled = SaveGcSkip.Initialize(null, true);
+        if (!saveGcInstalled) Console.Error.WriteLine("SaveGcSkip.Initialize failed: " + SaveGcSkip.LastError);
+        Check(saveGcInstalled, "SaveGcSkip installs offline against Assembly-CSharp");
+        try
+        {
+            var gcPatches = HarmonyLib.Harmony.GetPatchInfo(gcCollectMethod);
+            var tickPatches = HarmonyLib.Harmony.GetPatchInfo(loadingTickMethod);
+            Check(SaveGcSkip.HasPatch && SaveGcSkip.Enabled && SaveGcSkip.IteratorType != null &&
+                  gcPatches?.Prefixes.Any(p => p.owner == SaveGcSkip.Owner) == true &&
+                  tickPatches?.Prefixes.Any(p => p.owner == SaveGcSkip.Owner) == true,
+                "SaveGcSkip Harmony hooks attach cleanly to TickLoading and GC.Collect");
+            Check(SaveGcSkip.IsSaveRoutineProcess(SaveGcSkip.IteratorType) && !SaveGcSkip.IsSaveRoutineProcess(typeof(string)),
+                "SaveGcSkip matches exact SaveRoutine iterator type");
+
+            long skippedBefore = SaveGcSkip.SkippedSaveGcs;
+            InvokeGcCollectForTest();
+            Check(SaveGcSkip.SkippedSaveGcs == skippedBefore,
+                "SaveGcSkip does not suppress normal GC.Collect outside SaveRoutine tick");
+
+            SaveGcSkip.Configure(false);
+            Check(!SaveGcSkip.Enabled, "SaveGcSkip Configure(false) turns off GC skipping");
+            SaveGcSkip.Toggle(false);
+            Check(!SaveGcSkip.RuntimeOn, "SaveGcSkip Toggle(false) disables runtime gate");
+            SaveGcSkip.Toggle(true);
+            Check(SaveGcSkip.RuntimeOn, "SaveGcSkip Toggle(true) restores runtime gate");
+        }
+        finally { SaveGcSkip.Unload(); }
+        Check(!SaveGcSkip.HasPatch &&
+              HarmonyLib.Harmony.GetPatchInfo(gcCollectMethod)?.Owners.Contains(SaveGcSkip.Owner) != true &&
+              HarmonyLib.Harmony.GetPatchInfo(loadingTickMethod)?.Owners.Contains(SaveGcSkip.Owner) != true,
+            "SaveGcSkip.Unload removes all Harmony hooks cleanly");
+        SaveGcSkip.Configure(false);
+
+        Type lightControllerType = HarmonyLib.AccessTools.TypeByName("Kingmaker.Visual.DayNightCycle.LightController");
+        var isProbeBakingGetter = HarmonyLib.AccessTools.PropertyGetter(lightControllerType, "IsProbeBaking");
+        var isProbeBakingPostfix = HarmonyLib.AccessTools.Method(typeof(FastReflectionBake), "IsProbeBakingPostfix");
+        const string probeOwner = "PerformanceImprove.LoadChecks.IsProbeBaking";
+        var probeHarmony = new HarmonyLib.Harmony(probeOwner);
+        try
+        {
+            probeHarmony.Patch(
+                isProbeBakingGetter,
+                postfix: new HarmonyLib.HarmonyMethod(isProbeBakingPostfix));
+            var probePatches = HarmonyLib.Harmony.GetPatchInfo(isProbeBakingGetter);
+            Check(probePatches?.Postfixes.Any(p => p.owner == probeOwner) == true,
+                "FastReflectionBake.IsProbeBakingPostfix attaches cleanly to LightController.get_IsProbeBaking");
+            FastReflectionBake.ConfigureDistantDeferral(true);
+            Check(FastReflectionBake.DeferDistantEnabled,
+                "FastReflectionBake distant deferral flag toggles cleanly");
+            FastReflectionBake.Configure(false);
+            Check(FastReflectionBake.DeferDistantEnabled,
+                "Disabling FastReflectionProbeBake preserves DeferDistantEnabled independently");
+            FastReflectionBake.ConfigureDistantDeferral(false);
+            Check(!FastReflectionBake.DeferDistantEnabled, "FastReflectionBake disables distant deferral cleanly");
+        }
+        finally
+        {
+            probeHarmony.UnpatchAll(probeOwner);
+            FastReflectionBake.ConfigureDistantDeferral(false);
+            FastReflectionBake.Configure(false);
+        }
+        Check(HarmonyLib.Harmony.GetPatchInfo(isProbeBakingGetter)?.Owners.Contains(probeOwner) != true,
+            "IsProbeBaking postfix unpatches cleanly");
+
+        string tmpHashFile = Path.Combine(Path.GetTempPath(), "pi-sha-cache-" + Guid.NewGuid().ToString("N") + ".tmp");
+        try
+        {
+            File.WriteAllText(tmpHashFile, "alpha");
+            string h1 = WrathLifecycleFix.GameCompatibility.GetSha256(tmpHashFile);
+            string h2 = WrathLifecycleFix.GameCompatibility.GetSha256(tmpHashFile);
+            File.WriteAllText(tmpHashFile, "beta-changed");
+            string h3 = WrathLifecycleFix.GameCompatibility.GetSha256(tmpHashFile);
+            Check(!string.IsNullOrEmpty(h1) && h1 == h2 && h1 != h3,
+                "GameCompatibility.GetSha256 caches matching file metadata and invalidates on change");
+        }
+        finally
+        {
+            try { if (File.Exists(tmpHashFile)) File.Delete(tmpHashFile); } catch { }
+        }
+
+        var dflt = new Configuration();
+        Check(dflt.FastCharGenAndLevelUp && dflt.FastBlueprintLoading && dflt.SkipSaveGc &&
+              dflt.DeferDistantReflectionProbes && dflt.SpellbookCopyFast,
+            "All optimization Configuration flags default to true");
+        Check(!dflt.DebugReloadAreaKey && !dflt.LegacySaveEnchantmentTolerance &&
+              !dflt.IncrementalGcForce && !dflt.IncrementalGcAutoDisabled,
+            "Debug, crash-guard override, and legacy-save tolerance flags stay false by default");
+        var cfgSaveGcOnly = CreateAllLoadFlagsOff(); cfgSaveGcOnly.SkipSaveGc = true;
+        var cfgDistantOnly = CreateAllLoadFlagsOff(); cfgDistantOnly.DeferDistantReflectionProbes = true;
+        Check(PerformanceImprove.Main.AnyLoadFeatureEnabled(cfgSaveGcOnly) &&
+              PerformanceImprove.Main.AnyLoadFeatureEnabled(cfgDistantOnly),
+            "SkipSaveGc and DeferDistantReflectionProbes independently activate LoadCleanup slot");
+
+        var ser = new XmlSerializer(typeof(Configuration));
+        var cfg = new Configuration
+        {
+            FastCharGenAndLevelUp = false,
+            FastBlueprintLoading = false,
+            SkipSaveGc = false,
+            DeferDistantReflectionProbes = false
+        };
+        string xml;
+        using (var w = new StringWriter()) { ser.Serialize(w, cfg); xml = w.ToString(); }
+        using (var r = new StringReader(xml))
+        {
+            var copy = (Configuration)ser.Deserialize(r);
+            Check(!copy.FastCharGenAndLevelUp && !copy.FastBlueprintLoading && !copy.SkipSaveGc && !copy.DeferDistantReflectionProbes,
+                "Configuration XML round-trips disabled optimization flags cleanly");
+        }
+    }
+
+    private static void RunFastFontRenderingChecks(string managed)
+    {
+        Check(!FastFontRendering.ShouldSkipRuntimeKerningRescan(true, true, 0) &&
+              !FastFontRendering.ShouldSkipRuntimeKerningRescan(true, true, FastFontRendering.MaxKerningGlyphCount) &&
+              FastFontRendering.ShouldSkipRuntimeKerningRescan(true, true, FastFontRendering.MaxKerningGlyphCount + 1) &&
+              !FastFontRendering.ShouldSkipRuntimeKerningRescan(false, true, 1000) &&
+              !FastFontRendering.ShouldSkipRuntimeKerningRescan(true, false, 1000),
+            "FastFontRendering skips runtime kerning rescans only when enabled and glyphCount > 256");
+
+        Check(FastFontRendering.ShouldOptimizeDynamicAtlas(true, true, true) &&
+              !FastFontRendering.ShouldOptimizeDynamicAtlas(false, true, true) &&
+              !FastFontRendering.ShouldOptimizeDynamicAtlas(true, false, true) &&
+              !FastFontRendering.ShouldOptimizeDynamicAtlas(true, true, false),
+            "FastFontRendering optimizes dynamic atlas creation only when active with valid font");
+
+        Check(FastFontRendering.ShouldSkipRedundantFontSave(true, true, 5, 5) &&
+              !FastFontRendering.ShouldSkipRedundantFontSave(true, true, -1, 5) &&
+              !FastFontRendering.ShouldSkipRedundantFontSave(true, true, 5, 6) &&
+              !FastFontRendering.ShouldSkipRedundantFontSave(false, true, 5, 5) &&
+              !FastFontRendering.ShouldSkipRedundantFontSave(true, false, 5, 5),
+            "FastFontRendering skips redundant FontMod encountered-font disk saves when count unchanged");
+
+        Check(FastFontRendering.DynamicSamplingPointSize == 36,
+            "FastFontRendering uses 36px sampling on 2048x2048 atlas to keep CJK glyphs on first atlas");
+
+        var glyphOut = new List<uint>();
+        var glyphSeen = new HashSet<uint>();
+        int richCount = FastFontRendering.CollectMissingUnicodesFlags(
+            "<color=#FF0000>魔战士\r\n\t魔能</color> a < b",
+            true,
+            0,
+            cp => cp == ' ',
+            glyphOut,
+            glyphSeen,
+            0);
+        Check(richCount == 7 &&
+              glyphOut.SequenceEqual(new uint[] { '魔', '战', '士', '能', 'a', '<', 'b' }),
+            "FastFontRendering.CollectMissingUnicodes skips rich-text tags/control/known/duplicates while preserving unclosed '<'");
+
+        glyphOut.Clear();
+        glyphSeen.Clear();
+        int styleCount = FastFontRendering.CollectMissingUnicodesFlags("Ab\uD840\uDC00", false, 0x10 /* UpperCase */, null, glyphOut, glyphSeen, 0);
+        Check(styleCount == 3 &&
+              glyphOut.SequenceEqual(new uint[] { 'A', 'B', 0x20000u }),
+            "FastFontRendering.CollectMissingUnicodes applies UpperCase folding and decodes UTF-16 surrogate pairs");
+
+        glyphOut.Clear();
+        glyphSeen.Clear();
+        int lowerCapCount = FastFontRendering.CollectMissingUnicodesFlags("XYZ", false, 0x08 /* LowerCase */, null, glyphOut, glyphSeen, 2);
+        Check(lowerCapCount == 2 &&
+              glyphOut.SequenceEqual(new uint[] { 'x', 'y' }),
+            "FastFontRendering.CollectMissingUnicodes applies LowerCase folding and enforces maxCount cap");
+
+        string tmpPath = Path.Combine(managed, "Unity.TextMeshPro.dll");
+        Check(File.Exists(tmpPath), "Unity.TextMeshPro.dll is available for font rendering checks");
+        using (var mod = ModuleDefMD.Load(tmpPath))
+        {
+            TypeDef fontType = mod.Find("TMPro.TMP_FontAsset", false);
+            TypeDef textType = mod.Find("TMPro.TMP_Text", false);
+            Check(fontType?.Methods.Any(m => m.Name.String == "CreateFontAsset" && m.MethodSig?.Params.Count == 1) == true &&
+                  fontType?.Methods.Any(m => m.Name.String == "CreateFontAsset" && m.MethodSig?.Params.Count == 8) == true &&
+                  fontType?.Methods.Any(m => m.Name.String == "RegisterFontAssetForFontFeatureUpdate" && m.MethodSig?.Params.Count == 1) == true &&
+                  fontType?.Methods.Any(m => m.Name.String == "UpdateGlyphAdjustmentRecords" && m.MethodSig?.Params.Count == 0) == true &&
+                  fontType?.Methods.Any(m => m.Name.String == "TryAddCharacters" && m.MethodSig?.Params.Count == 3 && m.MethodSig.Params[0].FullName == "System.UInt32[]") == true &&
+                  fontType?.Fields.Any(f => f.Name.String == "m_GlyphIndexList") == true &&
+                  fontType?.Fields.Any(f => f.Name.String == "m_GlyphIndexListNewlyAdded") == true &&
+                  fontType?.Fields.Any(f => f.Name.String == "m_MissingUnicodesFromFontFile") == true &&
+                  textType?.Methods.Any(m => m.Name.String == "ParseInputText" && m.MethodSig?.Params.Count == 0) == true &&
+                  textType?.Fields.Any(f => f.Name.String == "m_text") == true &&
+                  textType?.Fields.Any(f => f.Name.String == "m_fontAsset") == true &&
+                  textType?.Fields.Any(f => f.Name.String == "m_isRichText") == true &&
+                  textType?.Fields.Any(f => f.Name.String == "m_fontStyle") == true &&
+                  textType?.Fields.Any(f => f.Name.String == "m_inputSource") == true,
+                "dnlib confirms TMP_FontAsset and TMP_Text kerning, batching, and glyph-list targets");
+        }
+        using (var gameMod = ModuleDefMD.Load(Path.Combine(managed, "Assembly-CSharp.dll")))
+        {
+            TypeDef classPhaseVm = gameMod.Find("Kingmaker.UI.MVVM._VM.CharGen.Phases.Class.CharGenClassPhaseVM", false);
+            TypeDef classItemVm = gameMod.Find("Kingmaker.UI.MVVM._VM.CharGen.Phases.Class.CharGenClassSelectorItemVM", false);
+            Check(classPhaseVm?.Methods.Any(m => m.Name.String == "CreateClassListSelector" && m.MethodSig?.Params.Count == 0) == true &&
+                  classPhaseVm?.Fields.Any(f => f.Name.String == "m_ClassesVMs") == true &&
+                  classItemVm?.Fields.Any(f => f.Name.String == "DisplayName") == true &&
+                  classItemVm?.Fields.Any(f => f.Name.String == "Class") == true,
+                "dnlib confirms CharGenClassPhaseVM prewarm targets");
+        }
+
+        Type tmpFontAssetType = HarmonyLib.AccessTools.TypeByName("TMPro.TMP_FontAsset");
+        Type tmpTextType = HarmonyLib.AccessTools.TypeByName("TMPro.TMP_Text");
+        Type unityFontType = HarmonyLib.AccessTools.TypeByName("UnityEngine.Font");
+        Type classPhaseType = HarmonyLib.AccessTools.TypeByName("Kingmaker.UI.MVVM._VM.CharGen.Phases.Class.CharGenClassPhaseVM");
+        var create1Method = HarmonyLib.AccessTools.DeclaredMethod(tmpFontAssetType, "CreateFontAsset", new[] { unityFontType });
+        var regFeatureMethod = HarmonyLib.AccessTools.DeclaredMethod(tmpFontAssetType, "RegisterFontAssetForFontFeatureUpdate", new[] { tmpFontAssetType });
+        var updKerningMethod = HarmonyLib.AccessTools.DeclaredMethod(tmpFontAssetType, "UpdateGlyphAdjustmentRecords", Type.EmptyTypes);
+        var parseInputMethod = HarmonyLib.AccessTools.DeclaredMethod(tmpTextType, "ParseInputText", Type.EmptyTypes);
+        var createClassListMethod = HarmonyLib.AccessTools.DeclaredMethod(classPhaseType, "CreateClassListSelector", Type.EmptyTypes);
+
+        bool fontInstalled = FastFontRendering.Initialize(null, true);
+        if (!fontInstalled) Console.Error.WriteLine("FastFontRendering.Initialize failed: " + FastFontRendering.LastError);
+        Check(fontInstalled, "FastFontRendering installs offline against Unity.TextMeshPro.dll");
+        try
+        {
+            Check(FastFontRendering.HasPatch && FastFontRendering.Enabled &&
+                  FastFontRendering.TextBatchPatched && FastFontRendering.CharGenPrewarmPatched &&
+                  FastFontRendering.Faults == 0 &&
+                  HarmonyLib.Harmony.GetPatchInfo(create1Method)?.Prefixes.Any(p => p.owner == FastFontRendering.Owner) == true &&
+                  HarmonyLib.Harmony.GetPatchInfo(regFeatureMethod)?.Prefixes.Any(p => p.owner == FastFontRendering.Owner) == true &&
+                  HarmonyLib.Harmony.GetPatchInfo(updKerningMethod)?.Prefixes.Any(p => p.owner == FastFontRendering.Owner) == true &&
+                  HarmonyLib.Harmony.GetPatchInfo(parseInputMethod)?.Prefixes.Any(p => p.owner == FastFontRendering.Owner) == true &&
+                  HarmonyLib.Harmony.GetPatchInfo(createClassListMethod)?.Postfixes.Any(p => p.owner == FastFontRendering.Owner) == true,
+                "FastFontRendering Harmony patches attach cleanly to TMP_FontAsset, TMP_Text, and CharGen targets");
+
+            FastFontRendering.Configure(false);
+            Check(!FastFontRendering.Enabled, "FastFontRendering Configure(false) disables optimization");
+            FastFontRendering.Toggle(false);
+            Check(!FastFontRendering.RuntimeOn, "FastFontRendering Toggle(false) turns off runtime gate");
+            FastFontRendering.Toggle(true);
+            Check(FastFontRendering.RuntimeOn, "FastFontRendering Toggle(true) restores runtime gate");
+        }
+        finally { FastFontRendering.Unload(); }
+        Check(!FastFontRendering.HasPatch && !FastFontRendering.TextBatchPatched && !FastFontRendering.CharGenPrewarmPatched &&
+              HarmonyLib.Harmony.GetPatchInfo(create1Method)?.Owners.Contains(FastFontRendering.Owner) != true &&
+              HarmonyLib.Harmony.GetPatchInfo(regFeatureMethod)?.Owners.Contains(FastFontRendering.Owner) != true &&
+              HarmonyLib.Harmony.GetPatchInfo(updKerningMethod)?.Owners.Contains(FastFontRendering.Owner) != true &&
+              HarmonyLib.Harmony.GetPatchInfo(parseInputMethod)?.Owners.Contains(FastFontRendering.Owner) != true &&
+              HarmonyLib.Harmony.GetPatchInfo(createClassListMethod)?.Owners.Contains(FastFontRendering.Owner) != true,
+            "FastFontRendering.Unload cleanly removes all TMP_FontAsset, TMP_Text, and CharGen Harmony patches");
+        FastFontRendering.Configure(true);
+
+        Check(new Configuration().FastFontRendering, "Configuration.FastFontRendering defaults to true");
+        var cfgFontOnly = CreateAllLoadFlagsOff(); cfgFontOnly.FastFontRendering = true;
+        Check(PerformanceImprove.Main.AnyLoadFeatureEnabled(cfgFontOnly),
+            "FastFontRendering alone activates LoadCleanup slot");
+
+        var fontSer = new XmlSerializer(typeof(Configuration));
+        string fontXml;
+        using (var w = new StringWriter()) { fontSer.Serialize(w, new Configuration { FastFontRendering = false }); fontXml = w.ToString(); }
+        using (var r = new StringReader(fontXml))
+        {
+            var copy = (Configuration)fontSer.Deserialize(r);
+            Check(!copy.FastFontRendering, "Configuration XML round-trips disabled FastFontRendering");
         }
     }
 }

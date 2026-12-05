@@ -473,7 +473,9 @@ internal static class Program
 
         // 4. Configuration defaults, XML round-trip, and AnyLoadFeatureEnabled independence
         var defaultCfg = new Configuration();
-        Check(!defaultCfg.FastReflectionProbeBake, "FastReflectionProbeBake defaults to false");
+        Check(defaultCfg.FastReflectionProbeBake && defaultCfg.IncrementalGc &&
+              !defaultCfg.IncrementalGcForce && !defaultCfg.IncrementalGcAutoDisabled,
+            "FastReflectionProbeBake and IncrementalGc default to true while safety overrides stay false");
         var onlyReflectCfg = new Configuration
         {
             SkipDuplicateLoadCleanup = false,
@@ -481,17 +483,29 @@ internal static class Program
             FastTextureWait = false,
             SkipNoOpSaveUpgrades = false,
             LegacySaveEnchantmentTolerance = false,
-            FastReflectionProbeBake = true
+            FastReflectionProbeBake = true,
+            LazyPlaceholderLevelUp = false,
+            DeferCustomNpcPortraitsScan = false,
+            FastCodexLibBpCache = false,
+            SmoothSelectionAndOvertips = false,
+            CleanDeadCorpsesOnWorldMap = false,
+            DeferAreaAssetUnload = false,
+            FastCharGenAndLevelUp = false,
+            FastFontRendering = false,
+            FastBlueprintLoading = false,
+            SkipSaveGc = false,
+            DeferDistantReflectionProbes = false
         };
         Check(PerformanceImprove.Main.AnyLoadFeatureEnabled(onlyReflectCfg),
             "FastReflectionProbeBake alone activates LoadCleanup feature slot");
+        var disabledReflectCfg = new Configuration { FastReflectionProbeBake = false };
         var ser = new XmlSerializer(typeof(Configuration));
         string xml;
-        using (var w = new StringWriter()) { ser.Serialize(w, onlyReflectCfg); xml = w.ToString(); }
+        using (var w = new StringWriter()) { ser.Serialize(w, disabledReflectCfg); xml = w.ToString(); }
         using (var r = new StringReader(xml))
         {
             var copy = (Configuration)ser.Deserialize(r);
-            Check(copy.FastReflectionProbeBake, "Configuration XML round-trips FastReflectionProbeBake");
+            Check(!copy.FastReflectionProbeBake, "Configuration XML round-trips disabled FastReflectionProbeBake");
         }
 
         // 5. Live Harmony transpiler round-trip on surrogate BakingProbe + fail-closed negative cases

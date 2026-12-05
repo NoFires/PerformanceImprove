@@ -5,7 +5,9 @@ using System.Diagnostics;
 using System.Reflection;
 using System.Reflection.Emit;
 using System.Runtime.CompilerServices;
+using System.Threading;
 using HarmonyLib;
+using Kingmaker;
 using UnityEngine;
 using UnityEngine.Rendering;
 using UnityModManagerNet;
@@ -24,6 +26,8 @@ namespace PerformanceImprove.LoadCleanup
     {
         internal const string Owner = "PerformanceImprove.LoadCleanup.ReflectionBake";
         private const int WatchdogSeconds = 15;
+        internal const float NearProbeRadius = 60f;
+        internal const int MinNearProbeCount = 8;
 
         private static Harmony harmony;
         private static UnityModManager.ModEntry entry;
@@ -33,15 +37,21 @@ namespace PerformanceImprove.LoadCleanup
         private static FieldInfo loadingInstanceField;
         private static FieldInfo reflectionProbesField;
         private static FieldInfo bakingProbesField;
+        private static FieldInfo bakingProbeField;
 
         private static bool vsyncOverridden;
         private static int savedVSync;
         private static object trackedController;
+        private static object deferredController;
+        private static bool distantReleased;
+        private static readonly HashSet<ReflectionProbe> NearLoadingProbes = new HashSet<ReflectionProbe>();
         private static long watchdogDeadlineTicks;
 
         internal static bool Enabled = false;
+        internal static bool DeferDistantEnabled = false;
         internal static bool RuntimeOn = true;
         internal static long AcceleratedBakes;
+        internal static long DeferredDistantProbes;
         internal static long VSyncUncaps;
         internal static long VSyncRestores;
         internal static Exception LastError;
@@ -133,12 +143,14 @@ namespace PerformanceImprove.LoadCleanup
                 MethodInfo bake = AccessTools.DeclaredMethod(lightType, "BakeReflectionProbes", Type.EmptyTypes);
                 MethodInfo update = AccessTools.DeclaredMethod(lightType, "Update", Type.EmptyTypes);
                 MethodInfo onDisabled = AccessTools.DeclaredMethod(lightType, "OnDisabled", Type.EmptyTypes);
+                MethodInfo isProbeBaking = AccessTools.PropertyGetter(lightType, "IsProbeBaking");
                 reflectionProbesField = AccessTools.Field(lightType, "m_ReflectionProbes");
                 bakingProbesField = AccessTools.Field(lightType, "m_BakingProbes");
+                bakingProbeField = AccessTools.Field(bakingProbeType, "m_Probe");
 
-                if (bake == null || update == null || onDisabled == null ||
-                    reflectionProbesField == null || bakingProbesField == null)
-                    throw new MissingMemberException("Kingmaker.Visual.DayNightCycle.LightController", "BakeReflectionProbes/Update/OnDisabled/fields");
+                if (bake == null || update == null || onDisabled == null || isProbeBaking == null ||
+                    reflectionProbesField == null || bakingProbesField == null || bakingProbeField == null)
+                    throw new MissingMemberException("Kingmaker.Visual.DayNightCycle.LightController", "BakeReflectionProbes/Update/OnDisabled/IsProbeBaking/fields");
 
                 Type loadingType = AccessTools.TypeByName("Kingmaker.EntitySystem.Persistence.LoadingProcess");
                 loadingInstanceField = loadingType == null ? null : AccessTools.Field(loadingType, "s_Instance");
@@ -161,6 +173,7 @@ namespace PerformanceImprove.LoadCleanup
                     postfix: new HarmonyMethod(typeof(FastReflectionBake), nameof(BakePostfix)) { priority = Priority.First });
                 harmony.Patch(update, postfix: new HarmonyMethod(typeof(FastReflectionBake), nameof(UpdatePostfix)));
                 harmony.Patch(onDisabled, postfix: new HarmonyMethod(typeof(FastReflectionBake), nameof(OnControllerDisabledPostfix)));
+                harmony.Patch(isProbeBaking, postfix: new HarmonyMethod(typeof(FastReflectionBake), nameof(IsProbeBakingPostfix)) { priority = Priority.Last });
                 if (disposeState != null)
                     harmony.Patch(disposeState, prefix: new HarmonyMethod(typeof(FastReflectionBake), nameof(DisposeStatePrefix)));
 
@@ -180,19 +193,34 @@ namespace PerformanceImprove.LoadCleanup
         internal static bool Configure(bool value)
         {
             Enabled = value;
-            if (!value) RestoreVSync("disabled");
+            if (!value)
+            {
+                RestoreVSync("disabled");
+            }
+            return true;
+        }
+
+        internal static bool ConfigureDistantDeferral(bool value)
+        {
+            DeferDistantEnabled = value;
+            if (!value) ClearDistantTracking();
             return true;
         }
 
         internal static bool Toggle(bool runtimeOn)
         {
             RuntimeOn = runtimeOn;
-            if (!runtimeOn) RestoreVSync("toggled_off");
+            if (!runtimeOn)
+            {
+                ClearDistantTracking();
+                RestoreVSync("toggled_off");
+            }
             return true;
         }
 
         internal static void Unload()
         {
+            ClearDistantTracking();
             RestoreVSync("unload");
             installed = false;
             ctorRewritten = false;
@@ -201,6 +229,51 @@ namespace PerformanceImprove.LoadCleanup
             loadingInstanceField = null;
             reflectionProbesField = null;
             bakingProbesField = null;
+            bakingProbeField = null;
+        }
+
+        internal static bool[] SelectNearProbeIndices(float[] distSq, float radiusSq, int minCount)
+        {
+            int len = distSq?.Length ?? 0;
+            var selected = new bool[len];
+            if (len == 0) return selected;
+
+            int count = 0;
+            var finiteIndices = new List<int>(len);
+            for (int i = 0; i < len; i++)
+            {
+                float d = distSq[i];
+                if (float.IsNaN(d) || float.IsInfinity(d) || d < 0f) continue;
+                finiteIndices.Add(i);
+                if (d <= radiusSq)
+                {
+                    selected[i] = true;
+                    count++;
+                }
+            }
+
+            int targetMin = Math.Min(Math.Max(0, minCount), finiteIndices.Count);
+            if (count < targetMin)
+            {
+                finiteIndices.Sort((a, b) => distSq[a].CompareTo(distSq[b]));
+                for (int i = 0; i < finiteIndices.Count && count < targetMin; i++)
+                {
+                    int idx = finiteIndices[i];
+                    if (!selected[idx])
+                    {
+                        selected[idx] = true;
+                        count++;
+                    }
+                }
+            }
+            return selected;
+        }
+
+        private static void ClearDistantTracking()
+        {
+            deferredController = null;
+            distantReleased = false;
+            NearLoadingProbes.Clear();
         }
 
         internal static void Tick()
@@ -261,12 +334,17 @@ namespace PerformanceImprove.LoadCleanup
         private static void BakePrefix(object __instance)
         {
             if (__instance == null) return;
+            ClearDistantTracking();
             try
             {
+                bool loading = IsLoadingNow();
+                if (DeferDistantEnabled && RuntimeOn && loading && QualitySettings.realtimeReflectionProbes)
+                    PrepareNearProbes(__instance);
+
                 if (!ShouldUncapVSync(
                         Enabled,
                         RuntimeOn,
-                        IsLoadingNow(),
+                        loading,
                         QualitySettings.realtimeReflectionProbes,
                         QualitySettings.vSyncCount,
                         vsyncOverridden))
@@ -285,7 +363,123 @@ namespace PerformanceImprove.LoadCleanup
             catch (Exception ex)
             {
                 LastError = ex;
+                ClearDistantTracking();
                 RestoreVSync("prefix_error");
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static bool TryGetAnchorPosition(out Vector3 anchor)
+        {
+            try
+            {
+                var mc = Game.Instance?.Player?.MainCharacter.Value;
+                if (mc != null)
+                {
+                    anchor = mc.Position;
+                    return true;
+                }
+                Camera cam = Camera.main;
+                if (cam != null)
+                {
+                    anchor = cam.transform.position;
+                    return true;
+                }
+            }
+            catch { }
+            anchor = Vector3.zero;
+            return false;
+        }
+
+        private static void PrepareNearProbes(object controller)
+        {
+            List<ReflectionProbe> probes = reflectionProbesField?.GetValue(controller) as List<ReflectionProbe>;
+            if (probes == null || probes.Count <= MinNearProbeCount) return;
+            if (!TryGetAnchorPosition(out Vector3 anchor)) return;
+
+            int n = probes.Count;
+            var distSq = new float[n];
+            int realtimeCount = 0;
+            for (int i = 0; i < n; i++)
+            {
+                ReflectionProbe p = probes[i];
+                if (p == null || p.mode != ReflectionProbeMode.Realtime)
+                {
+                    distSq[i] = float.PositiveInfinity;
+                    continue;
+                }
+                realtimeCount++;
+                Vector3 delta = p.transform.position - anchor;
+                distSq[i] = delta.sqrMagnitude;
+            }
+            if (realtimeCount <= MinNearProbeCount) return;
+
+            bool[] nearMask = SelectNearProbeIndices(distSq, NearProbeRadius * NearProbeRadius, MinNearProbeCount);
+            int nearCount = 0;
+            for (int i = 0; i < n; i++)
+            {
+                if (nearMask[i] && probes[i] != null)
+                {
+                    NearLoadingProbes.Add(probes[i]);
+                    nearCount++;
+                }
+            }
+            if (nearCount >= realtimeCount || nearCount == 0)
+            {
+                NearLoadingProbes.Clear();
+                return;
+            }
+
+            probes.Sort((a, b) => ProbeDistanceSq(a, anchor).CompareTo(ProbeDistanceSq(b, anchor)));
+            deferredController = controller;
+        }
+
+        private static float ProbeDistanceSq(ReflectionProbe probe, Vector3 anchor)
+        {
+            if (probe == null || probe.mode != ReflectionProbeMode.Realtime) return float.PositiveInfinity;
+            return (probe.transform.position - anchor).sqrMagnitude;
+        }
+
+        private static void IsProbeBakingPostfix(object __instance, ref bool __result)
+        {
+            if (!__result || !DeferDistantEnabled || !RuntimeOn || __instance == null) return;
+            if (!ReferenceEquals(__instance, deferredController) || !IsLoadingNow())
+                return;
+            if (distantReleased)
+            {
+                __result = false;
+                return;
+            }
+            if (NearLoadingProbes.Count == 0)
+                return;
+
+            try
+            {
+                IList baking = bakingProbesField?.GetValue(__instance) as IList;
+                if (baking == null || baking.Count == 0)
+                {
+                    ClearDistantTracking();
+                    return;
+                }
+
+                for (int i = 0; i < baking.Count; i++)
+                {
+                    object item = baking[i];
+                    if (item != null && bakingProbeField?.GetValue(item) is ReflectionProbe probe && NearLoadingProbes.Contains(probe))
+                        return;
+                }
+
+                Interlocked.Add(ref DeferredDistantProbes, baking.Count);
+                NearLoadingProbes.Clear();
+                distantReleased = true;
+                __result = false;
+                if (vsyncOverridden && ReferenceEquals(trackedController, __instance))
+                    RestoreVSync("near_probes_done");
+            }
+            catch (Exception ex)
+            {
+                LastError = ex;
+                ClearDistantTracking();
             }
         }
 
@@ -331,12 +525,15 @@ namespace PerformanceImprove.LoadCleanup
 
         private static void OnControllerDisabledPostfix(object __instance)
         {
+            if (ReferenceEquals(deferredController, __instance))
+                ClearDistantTracking();
             if (vsyncOverridden && ReferenceEquals(trackedController, __instance))
                 RestoreVSync("controller_disabled");
         }
 
         private static void DisposeStatePrefix()
         {
+            ClearDistantTracking();
             if (vsyncOverridden) RestoreVSync("dispose_state");
         }
 

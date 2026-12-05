@@ -19,35 +19,45 @@ namespace PerformanceImprove
         public bool MerchantSaleCleanup = true;
         public bool Diagnostics = true;
         public bool SkipDuplicateLoadCleanup = true;
-        public bool SkipFirstCleanupOnSaveLoad = false;
+        public bool SkipFirstCleanupOnSaveLoad = true;
         // Skip the TabletopTweaks -117 JSON migration when the file has no TabletopTweaks type names.
         public bool SkipNoOpSaveUpgrades = true;
         public int DiagnosticsSampleSeconds = 15;
-        public bool FastTextureWait = false;
+        public bool FastTextureWait = true;
         public int TextureWaitBurst = 4;
         public int DiagnosticsMaxMegabytes = 32;
-        // Experiment: skip re-adding spells the preview unit already knows. Off until A/B proves it.
-        public bool SpellbookCopyFast = false;
+        // Skip re-adding spells the preview unit already knows when copying spellbooks.
+        public bool SpellbookCopyFast = true;
         // Test hook: F11 reloads the current area as a normal transition (saveInfo null) for A/B.
         public bool DebugReloadAreaKey = false;
         // Old saves: skip inactive-enchantment dispose actions instead of aborting the load.
         public bool LegacySaveEnchantmentTolerance = false;
         // Loading screens: switch ReflectionProbes to AllFacesAtOnce and uncap VSync while baking.
-        public bool FastReflectionProbeBake = false;
+        public bool FastReflectionProbeBake = true;
         // Loading screens: defer AddClassLevels on hidden/dead/non-hostile hub-crowd placeholders until needed.
-        public bool LazyPlaceholderLevelUp = false;
+        public bool LazyPlaceholderLevelUp = true;
         // Startup: defer CustomNpcPortraits.popUnitNames() full blueprint scan until its UMM menu opens.
-        public bool DeferCustomNpcPortraitsScan = false;
+        public bool DeferCustomNpcPortraitsScan = true;
         // Startup: replace CodexLib.BpCache O(N^2) List.Contains deduplication with O(1) HashSet.
-        public bool FastCodexLibBpCache = false;
+        public bool FastCodexLibBpCache = true;
         // Runtime UI: skip redundant single-unit reselection broadcasts & offscreen overtip layout tweens.
-        public bool SmoothSelectionAndOvertips = false;
+        public bool SmoothSelectionAndOvertips = true;
         // World map transition: drop non-essential dead corpses carrying no special/unique/quest items.
-        public bool CleanDeadCorpsesOnWorldMap = false;
+        public bool CleanDeadCorpsesOnWorldMap = true;
         // Loading screens (16+ GB): defer normal area-load UnloadUnusedAssets pass 1 while memory is healthy.
-        public bool DeferAreaAssetUnload = false;
-        // Incremental GC managed through boot.config; off in defaults until local A/B settles.
-        public bool IncrementalGc = false;
+        public bool DeferAreaAssetUnload = true;
+        // CharGen & Level-Up: batch redundant UpdatePreview rebuilds and reuse recommendation markers.
+        public bool FastCharGenAndLevelUp = true;
+        // Runtime/Level-Up fonts: skip O(N^2) runtime kerning rescans on CJK fonts, use 2048@42px atlases, and cache FontMod.
+        public bool FastFontRendering = true;
+        // Startup (16+ GB for full pack buffer): compiled factories, TypeId cache, in-memory bbp pack & tag cache.
+        public bool FastBlueprintLoading = true;
+        // Saving / AutoSave: skip synchronous main-thread GC.Collect inside SaveManager.SaveRoutine.
+        public bool SkipSaveGc = true;
+        // Loading screens: unblock after nearby reflection probes finish, letting distant probes finish after load.
+        public bool DeferDistantReflectionProbes = true;
+        // Incremental GC managed through boot.config with crash-streak auto-rollback protection.
+        public bool IncrementalGc = true;
         public bool IncrementalGcForce = false;
         public int IncrementalGcSliceMs = 3;
         public bool IncrementalGcAutoDisabled = false;
@@ -72,7 +82,9 @@ namespace PerformanceImprove
                 config.FastReflectionProbeBake || config.LazyPlaceholderLevelUp ||
                 config.DeferCustomNpcPortraitsScan || config.FastCodexLibBpCache ||
                 config.SmoothSelectionAndOvertips || config.CleanDeadCorpsesOnWorldMap ||
-                config.DeferAreaAssetUnload);
+                config.DeferAreaAssetUnload || config.FastCharGenAndLevelUp ||
+                config.FastFontRendering ||
+                config.FastBlueprintLoading || config.SkipSaveGc || config.DeferDistantReflectionProbes);
 
         public static bool Load(UnityModManager.ModEntry modEntry)
         {
@@ -97,6 +109,11 @@ namespace PerformanceImprove
                 LoadFeature.ConfigureSelectionOvertipFix(configuration.SmoothSelectionAndOvertips);
                 LoadFeature.ConfigureDeadCorpseCleanup(configuration.CleanDeadCorpsesOnWorldMap);
                 LoadFeature.ConfigureSmartAssetUnload(configuration.DeferAreaAssetUnload);
+                LoadFeature.ConfigureFastCharGen(configuration.FastCharGenAndLevelUp);
+                LoadFeature.ConfigureFastFontRendering(configuration.FastFontRendering);
+                LoadFeature.ConfigureFastBlueprintLoading(configuration.FastBlueprintLoading);
+                LoadFeature.ConfigureSkipSaveGc(configuration.SkipSaveGc);
+                LoadFeature.ConfigureDistantReflectionBake(configuration.DeferDistantReflectionProbes);
                 diagnostics = new Diagnostics.ProbeHost(entry, configuration.DiagnosticsSampleSeconds, configuration.DiagnosticsMaxMegabytes)
                 { SkipKnownReadd = configuration.SpellbookCopyFast };
                 features = new FeatureGroup(

@@ -141,7 +141,8 @@ internal static class Program
         Check(Math.Abs(Policy.NextIngameScanDelay(Policy.WarmKind.None, false, 0.016f) - 0.1) < 1e-9, "idle scan uses 100ms interval");
 
         var defaults = new WrathDeferredNpcViews.Settings();
-        Check(!defaults.DeferPlaceholders && !defaults.AllPeacefulAreas, "new component A settings default to false");
+        Check(defaults.DeferPlaceholders && defaults.AllPeacefulAreas && !defaults.ProfileOnly,
+            "NPC deferral optimizations default to true while ProfileOnly defaults to false");
     }
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static WeakReference AddUnrooted(WeakWorkSet<object> set)

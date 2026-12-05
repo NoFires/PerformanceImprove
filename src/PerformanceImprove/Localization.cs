@@ -103,8 +103,8 @@ namespace PerformanceImprove
             {
                 "sec.loading.reflect_bake.label",
                 new Entry(
-                    "[实验] 读图时加速反射探针烘焙",
-                    "[Experimental] Faster reflection probe bake during loading")
+                    "读图时加速反射探针烘焙",
+                    "Faster reflection probe bake during loading")
             },
             {
                 "sec.loading.reflect_bake.hint",
@@ -113,10 +113,28 @@ namespace PerformanceImprove
                     "Temporarily switches probes to AllFacesAtOnce and uncaps VSync during loading bakes, restoring settings right after.")
             },
             {
+                "sec.loading.reflect_defer.label",
+                new Entry(
+                    "读条仅同步等近处反射探针，远处探针进图后补烘",
+                    "Wait only for nearby reflection probes during loading")
+            },
+            {
+                "sec.loading.reflect_defer.hint",
+                new Entry(
+                    "将场景探针按距主角/镜头距离排序，近处（60m 内或最近 8 颗）完成后立即结束读条等待，远处探针进图后继续完成。",
+                    "Sorts scene probes nearest-first, unblocks loading once probes within 60m (min 8) finish, and lets distant probes complete post-load.")
+            },
+            {
+                "sec.loading.reflect_defer.stats",
+                new Entry(
+                    "反射探针延后：已提前结束等待的远距探针 {0} 颗次",
+                    "Distant probes deferred past load: {0}")
+            },
+            {
                 "sec.loading.skip_save_first.label",
                 new Entry(
-                    "[实验] 读档时跳过第一次资源清理（需 >= 12 GB 内存）",
-                    "[Experimental] Skip first cleanup pass on save load (requires >= 12 GB RAM)")
+                    "读档时跳过第一次资源清理（需 >= 12 GB 内存）",
+                    "Skip first cleanup pass on save load (requires >= 12 GB RAM)")
             },
             {
                 "sec.loading.skip_save_first.hint",
@@ -127,8 +145,8 @@ namespace PerformanceImprove
             {
                 "sec.loading.smart_unload.label",
                 new Entry(
-                    "[实验] 大内存切小图智能延后资源卸载（需 >= 16 GB 内存）",
-                    "[Experimental] Defer normal area UnloadUnusedAssets on large RAM (>= 16 GB)")
+                    "大内存切小图智能延后资源卸载（需 >= 16 GB 内存）",
+                    "Defer normal area UnloadUnusedAssets on large RAM (>= 16 GB)")
             },
             {
                 "sec.loading.smart_unload.hint",
@@ -141,6 +159,18 @@ namespace PerformanceImprove
                 new Entry(
                     "智能延后卸载：已延后 {0} 次（当前连续跳过 {1} / {2}）",
                     "Smart unload deferral: deferred {0} (current streak {1} / {2})")
+            },
+            {
+                "sec.loading.save_gc.label",
+                new Entry(
+                    "跳过存档/自动存档期间的主线程强制 GC.Collect",
+                    "Skip blocking main-thread GC.Collect during saves & autosaves")
+            },
+            {
+                "sec.loading.save_gc.hint",
+                new Entry(
+                    "移除 SaveRoutine 内强制执行的同步全堆 GC，减轻快存、自动存档及退回世界地图前的卡顿；已跳过 {0} 次。",
+                    "Skips the forced synchronous GC.Collect inside SaveRoutine to smooth quicksaves and area-exit autosaves; skipped {0} times.")
             },
             {
                 "sec.loading.stats",
@@ -157,8 +187,8 @@ namespace PerformanceImprove
             {
                 "sec.loading.cnp_defer.label",
                 new Entry(
-                    "[实验] 延迟 CustomNpcPortraits 启动全库扫描",
-                    "[Experimental] Defer CustomNpcPortraits startup blueprint scan")
+                    "延迟 CustomNpcPortraits 启动全库扫描",
+                    "Defer CustomNpcPortraits startup blueprint scan")
             },
             {
                 "sec.loading.cnp_defer.hint",
@@ -169,14 +199,32 @@ namespace PerformanceImprove
             {
                 "sec.loading.codex_fast.label",
                 new Entry(
-                    "[实验] 加速 CodexLib 蓝图缓存去重（O(1) 哈希表）",
-                    "[Experimental] Optimize CodexLib BpCache deduplication (O(1) HashSet)")
+                    "加速 CodexLib 蓝图缓存去重（O(1) 哈希表）",
+                    "Optimize CodexLib BpCache deduplication (O(1) HashSet)")
             },
             {
                 "sec.loading.codex_fast.hint",
                 new Entry(
                     "将 CodexLib 蓝图加载与后续 Mod 注册时的 O(N^2) 线性列表查重改为 O(1) 哈希查重并预分配容量，缓存内容完全一致。",
                     "Replaces O(N^2) list Contains scans in CodexLib.BpCache LoadResources/AddResource with O(1) HashSet and pre-sized capacity.")
+            },
+            {
+                "sec.loading.fast_bp.label",
+                new Entry(
+                    "启动期蓝图反序列化与 Mod 词条缓存加速（需重启生效）",
+                    "Fast startup blueprint deserialization & mod encyclopedia tag cache (restart)")
+            },
+            {
+                "sec.loading.fast_bp.hint",
+                new Entry(
+                    "用编译委托替换逐对象反射构造、缓存 TypeId 与 Guid 缓冲；≥16 GB 内存启动期将 blueprints-pack.bbp 预读入内存并缓存百科正则，进主菜单后立即释放。",
+                    "Replaces per-object reflection instantiation with compiled factories, caches TypeId lookups, buffers blueprints-pack.bbp in RAM until MainMenu on >=16 GB systems, and memoizes startup encyclopedia tags.")
+            },
+            {
+                "sec.loading.fast_bp.stats",
+                new Entry(
+                    "蓝图加载统计：内存包读取 {0} 条 | 编译构造 {1} 次 | 引用 {2} | 类型缓存 {3} | 词条命中 {4}",
+                    "Blueprint load stats: mempack {0} | compiled new {1} | refs {2} | types {3} | tag hits {4}")
             },
             {
                 "sec.loading.startup_stats",
@@ -241,8 +289,8 @@ namespace PerformanceImprove
             {
                 "sec.npc.lazy_levelup.label",
                 new Entry(
-                    "[实验] 按需延迟占位 NPC 职业升级",
-                    "[Experimental] Lazy placeholder NPC level-ups")
+                    "按需延迟占位 NPC 职业升级",
+                    "Lazy placeholder NPC level-ups")
             },
             {
                 "sec.npc.lazy_levelup.hint",
@@ -301,8 +349,8 @@ namespace PerformanceImprove
             {
                 "sec.runtime.selection_overtip.label",
                 new Entry(
-                    "[实验] 选中去重与头顶动画消抖（改善移动连点头像掉帧）",
-                    "[Experimental] Selection dedupe & overtip tween guard (fixes portrait click FPS drops)")
+                    "选中去重与头顶动画消抖（改善移动连点头像掉帧）",
+                    "Selection dedupe & overtip tween guard (fixes portrait click FPS drops)")
             },
             {
                 "sec.runtime.selection_overtip.hint",
@@ -317,10 +365,46 @@ namespace PerformanceImprove
                     "Selection/Overtip stats: skipped reselects {0} | skipped hidden {1} | killed tween batches {2}")
             },
             {
+                "sec.runtime.fast_chargen.label",
+                new Entry(
+                    "开卡与升级界面防重算批处理（变体/专长切换提速）",
+                    "Batch CharGen & Level-Up preview rebuilds (faster archetype/feat switching)")
+            },
+            {
+                "sec.runtime.fast_chargen.hint",
+                new Entry(
+                    "合并切换变体或替换已选专长时多次冗余的人物深拷贝重算，复用未变化的推荐度图标，并跳过重复的搜索列表重建。",
+                    "Batches redundant full-unit preview deep-copies when switching archetypes or replacing selected feats, reuses unchanged recommendation markers, and skips duplicate search list rebuilds.")
+            },
+            {
+                "sec.runtime.fast_chargen.stats",
+                new Entry(
+                    "开卡/升级统计：合并预览重算 {0} 次 | 复用推荐图标 {1} 次 | 跳过重复搜索 {2} 次",
+                    "CharGen/Level-Up stats: merged preview rebuilds {0} | reused markers {1} | skipped search rebuilds {2}")
+            },
+            {
+                "sec.runtime.fast_font.label",
+                new Entry(
+                    "动态字体图集与字偶距优化（缓解升级/开卡中文字体卡顿）",
+                    "Dynamic font atlas & kerning fix (eliminates CJK level-up stalls)")
+            },
+            {
+                "sec.runtime.fast_font.hint",
+                new Entry(
+                    "跳过大字库（>256 字形）新增汉字时的 O(N^2) 全表字偶距重扫，将单参动态字库从 1024@90px 优化为 2048@42px 减少多图集子网格，并缓存 FontMod 映射与去重写盘。",
+                    "Skips O(N^2) runtime kerning rescans on large (>256 glyph) dynamic fonts, optimizes 1-arg dynamic atlases from 1024@90px to 2048@42px, and caches FontMod lookups & disk saves.")
+            },
+            {
+                "sec.runtime.fast_font.stats",
+                new Entry(
+                    "字体优化统计：跳过字偶距重扫 {0} 次 | 优化图集 {1} 个 | FontMod 映射缓存命中 {2} 次 | 跳过写盘 {3} 次",
+                    "Font opt stats: skipped kerning rescans {0} | optimized atlases {1} | FontMod cache hits {2} | skipped disk saves {3}")
+            },
+            {
                 "sec.runtime.corpse_cleanup.label",
                 new Entry(
-                    "[实验] 离开地图进入大地图后自动清除无特殊战利品尸体",
-                    "[Experimental] Auto-clean ordinary corpses when leaving to World Map")
+                    "离开地图进入大地图后自动清除无特殊战利品尸体",
+                    "Auto-clean ordinary corpses when leaving to World Map")
             },
             {
                 "sec.runtime.corpse_cleanup.hint",
@@ -364,13 +448,13 @@ namespace PerformanceImprove
             },
             {
                 "sec.adv.sub_experiments",
-                new Entry("A/B 对照实验（默认关闭）", "Legacy A/B Experiments (default off)")
+                new Entry("附加优化选项", "Additional Optimizations")
             },
             {
                 "sec.adv.fast_texture.label",
                 new Entry(
-                    "[实验] 加载时加速角色贴图图集队列（历史 A/B 无收益，默认关）",
-                    "[Experimental] Burst character texture atlas queue on loading (no A/B gain, default off)")
+                    "加载时加速角色贴图图集队列",
+                    "Burst character texture atlas queue on loading")
             },
             {
                 "sec.adv.fast_texture.hint",
@@ -381,8 +465,8 @@ namespace PerformanceImprove
             {
                 "sec.adv.spellbook_fast.label",
                 new Entry(
-                    "[实验] 复制预览法术书时跳过已学法术（仅 A/B 诊断，默认关）",
-                    "[Experimental] Skip already-known spells when copying spellbooks (A/B test, default off)")
+                    "复制预览法术书时跳过已学法术",
+                    "Skip already-known spells when copying spellbooks")
             },
             {
                 "sec.adv.spellbook_fast.hint",
