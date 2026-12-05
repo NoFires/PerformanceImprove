@@ -138,7 +138,7 @@ namespace PerformanceImprove
                 entry.OnGUI = GUI;
                 entry.OnSaveGUI = e => { configuration.Save(e); GcTuning.Main.OnSettingsSaved(configuration); };
                 ReportErrors();
-                entry.Logger.Log("PerformanceImprove 0.7.0: lifecycle cleanup, deferred NPC views, stackable player sale cleanup, area-load cleanup skip, save-upgrade fast path, incremental GC, fast probe bake, lazy placeholder level-up, startup mod opts, selection/overtip fix, world-map corpse cleanup, smart area unload deferral, bilingual UI, session diagnostics.");
+                entry.Logger.Log("PerformanceImprove 0.8.0: lifecycle cleanup, deferred NPC views, stackable player sale cleanup, area-load cleanup skip, save-upgrade fast path, incremental GC, fast probe bake (+ distant deferral), lazy placeholder level-up, startup mod opts, selection/overtip fix, world-map corpse cleanup, smart area unload deferral, fast chargen/level-up & scrolling, fast font rendering, fast blueprint loading, save GC skip, bilingual UI, session diagnostics.");
                 return true;
             }
             catch (Exception ex)
