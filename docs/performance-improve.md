@@ -1,4 +1,4 @@
-# PerformanceImprove 0.8.0
+# PerformanceImprove 0.8.1
 
 > **更短的加载时间，更长的寿命**
 
@@ -44,19 +44,20 @@ Pathfinder: Wrath of the Righteous 的 UMM + Harmony 性能优化与诊断套件
 
 ## 离线校验与安全边界
 
-- 执行 `scripts/build-performance-improve.ps1` 构建发布包（0 警告 / 0 错误）并运行全部 **7 个托管检查套件（共 804 项检查）**：
+- 执行 `scripts/build-performance-improve.ps1` 构建发布包（0 警告 / 0 错误）并运行全部 **7 个托管检查套件（共 832 项检查）**：
   - `WrathLifecycleFix.Checks`：32 项
   - `WrathDeferredNpcViews.Checks`（合入模式）：135 项
   - `PerformanceImprove.Checks`：39 项
   - `PerformanceImprove.MerchantChecks`：40 项
   - `PerformanceImprove.DiagnosticsChecks`：35 项
-  - `PerformanceImprove.LoadChecks`：429 项
+  - `PerformanceImprove.LoadChecks`：457 项
   - `PerformanceImprove.GcChecks`：94 项
 - 另通过独立模式 `WrathDeferredNpcViews.Checks`（135 项）及 `python scripts/analyze_performance_log.py --selftest`。
 - 本机 50–52 Mod 实机验证：全部探针缺失为 0，`PerformanceImprove` 相关异常 0 次，`GcGuard.json` `UncleanStreak=0`。
 
 ## 历史版本摘录
 
+- **v0.8.1**：修复 `LazyPlaceholderLevelUp` 对携带 `TemporaryNegativeLevelO`（含 `DeathOnLevelStacks`）等 Buff 的占位 NPC（如第一章酒馆防卫战前的 `Hurlun_DH`）延迟升级导致提前判死的严重 Bug；升级为保守 `BlueprintBuff` 白名单 + 递归 `AddFacts` 筛查，将 `OnIsInGameChanged` 改为前置补激活，以 `Rulebook.AssignSource` 统一前置拦截所有规则事件，改用不污染 `BaseValue` 的 `Modifier` 临时血量护盾，并在 `Materialize` 后补发 `IUnitInitializedHandler` 重算难度血量倍率及无重复补穿熟练度装备。
 - **v0.8.0**：新增开卡/升级预览批处理与 `VirtualList` 向上滚动防抢占/滚轮 Tooltip 防抖/语义去重（`FastCharGenAndLevelUp`）、动态字体图集与预热加速（`FastFontRendering`）、蓝图包内存缓冲与标签缓存（`FastBlueprintLoading`）、保存跳过主线程同步 GC（`SaveGcSkip`）、远距反射探针延后（`DeferDistantReflectionProbes`）及 SHA256 缓存；18 项性能优化全部开箱默认开启（调试与安全兼容开关保持关闭）。
 - **v0.7.0**：汇总并正式发布增量 GC 与崩溃回退守护、反射探针加速、占位符按需延迟升级、扩展版占位/和平区域 NPC 延迟、启动期 `CustomNpcPortraits`/`CodexLib` 优化、点选头像重选去重与 Overtip DOTween 清理、回世界地图普通尸体清理、16+ GB 智能切图延后卸载，以及中英文双语分类 UMM 设置界面。
 - **v0.5.4**：修复眷泽城加载屏预热回退并解耦加载子开关，修正 `AreaPersistentState` 探针，移除高频音频探针并加固日志落盘。

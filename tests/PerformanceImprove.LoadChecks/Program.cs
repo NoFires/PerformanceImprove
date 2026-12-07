@@ -9,6 +9,20 @@ using System.Xml.Serialization;
 using dnlib.DotNet;
 using dnlib.DotNet.Emit;
 using Kingmaker.Blueprints;
+using Kingmaker.Controllers.Units;
+using Kingmaker.Designers.EventConditionActionSystem.Conditions;
+using Kingmaker.Designers.EventConditionActionSystem.Events;
+using Kingmaker.Designers.Mechanics.Buffs;
+using Kingmaker.Designers.Mechanics.Facts;
+using Kingmaker.EntitySystem;
+using Kingmaker.EntitySystem.Entities;
+using Kingmaker.EntitySystem.Stats;
+using Kingmaker.RuleSystem;
+using Kingmaker.RuleSystem.Rules;
+using Kingmaker.RuleSystem.Rules.Damage;
+using Kingmaker.UnitLogic.Buffs.Blueprints;
+using Kingmaker.UnitLogic.Buffs.Components;
+using Kingmaker.UnitLogic.FactLogic;
 using PerformanceImprove;
 using PerformanceImprove.LoadCleanup;
 
@@ -458,71 +472,132 @@ internal static class Program
             Check(!LegacyEnchantmentTolerance.HasPatch, "unload removes legacy enchantment patch");
             LegacyEnchantmentTolerance.Configure(false);
 
-            // 12. LazyPlaceholderLevelUp (Component B): classification, temp HP guard, configuration,
-            // dnlib target verification across Assembly-CSharp.dll, and offline Harmony attach/unload.
+            // 12. LazyPlaceholderLevelUp (Component B): classification, unsafe blueprint screening,
+            // temp HP modifier guard, life-check hard-guard, configuration, dnlib target verification
+            // across Assembly-CSharp.dll, and offline Harmony attach/unload.
             Check(LazyPlaceholderLevelUp.ClassifyPlaceholderDefer(
-                false, true, false, true, false, false, false, false, false, false, false, false, false, false, false, true, true, false) == LazyPlaceholderLevelUp.DeferReason.None,
+                false, true, false, true, false, false, false, false, false, false, false, false, false, false, false, true, true, false, false) == LazyPlaceholderLevelUp.DeferReason.None,
                 "lazy level-up stays inactive when disabled");
             Check(LazyPlaceholderLevelUp.ClassifyPlaceholderDefer(
-                true, false, false, true, false, false, false, false, false, false, false, false, false, false, false, true, true, false) == LazyPlaceholderLevelUp.DeferReason.None,
+                true, false, false, true, false, false, false, false, false, false, false, false, false, false, false, true, true, false, false) == LazyPlaceholderLevelUp.DeferReason.None,
                 "lazy level-up stays inactive when master toggle is off");
             Check(LazyPlaceholderLevelUp.ClassifyPlaceholderDefer(
-                true, true, true, true, false, false, false, false, false, false, false, false, false, false, false, true, true, false) == LazyPlaceholderLevelUp.DeferReason.None,
+                true, true, true, true, false, false, false, false, false, false, false, false, false, false, false, true, true, false, false) == LazyPlaceholderLevelUp.DeferReason.None,
                 "lazy level-up never defers reentrantly while materializing");
             Check(LazyPlaceholderLevelUp.ClassifyPlaceholderDefer(
-                true, true, false, false, false, false, false, false, false, false, false, false, false, false, false, true, true, false) == LazyPlaceholderLevelUp.DeferReason.None,
+                true, true, false, false, false, false, false, false, false, false, false, false, false, false, false, true, true, false, false) == LazyPlaceholderLevelUp.DeferReason.None,
                 "lazy level-up only intercepts within BecomeUnit scope");
             Check(LazyPlaceholderLevelUp.ClassifyPlaceholderDefer(
-                true, true, false, true, true, false, false, false, false, false, false, false, false, false, false, true, true, false) == LazyPlaceholderLevelUp.DeferReason.None,
+                true, true, false, true, true, false, false, false, false, false, false, false, false, false, false, true, true, false, false) == LazyPlaceholderLevelUp.DeferReason.None,
                 "DoNotApplyAutomatically components are never deferred");
             Check(LazyPlaceholderLevelUp.ClassifyPlaceholderDefer(
-                true, true, false, true, false, true, false, false, false, false, false, false, false, false, false, true, true, false) == LazyPlaceholderLevelUp.DeferReason.None,
+                true, true, false, true, false, true, false, false, false, false, false, false, false, false, false, true, true, false, false) == LazyPlaceholderLevelUp.DeferReason.None,
                 "player faction units never deferred");
             Check(LazyPlaceholderLevelUp.ClassifyPlaceholderDefer(
-                true, true, false, true, false, false, true, false, false, false, false, false, false, false, false, true, true, false) == LazyPlaceholderLevelUp.DeferReason.None,
+                true, true, false, true, false, false, true, false, false, false, false, false, false, false, false, true, true, false, false) == LazyPlaceholderLevelUp.DeferReason.None,
                 "directly controllable units never deferred");
             Check(LazyPlaceholderLevelUp.ClassifyPlaceholderDefer(
-                true, true, false, true, false, false, false, true, false, false, false, false, false, false, false, true, true, false) == LazyPlaceholderLevelUp.DeferReason.None,
+                true, true, false, true, false, false, false, true, false, false, false, false, false, false, false, true, true, false, false) == LazyPlaceholderLevelUp.DeferReason.None,
                 "main character never deferred");
             Check(LazyPlaceholderLevelUp.ClassifyPlaceholderDefer(
-                true, true, false, true, false, false, false, false, true, false, false, false, false, false, false, true, true, false) == LazyPlaceholderLevelUp.DeferReason.None,
+                true, true, false, true, false, false, false, false, true, false, false, false, false, false, false, true, true, false, false) == LazyPlaceholderLevelUp.DeferReason.None,
                 "companion blueprint never deferred");
             Check(LazyPlaceholderLevelUp.ClassifyPlaceholderDefer(
-                true, true, false, true, false, false, false, false, false, true, false, false, false, false, false, true, true, false) == LazyPlaceholderLevelUp.DeferReason.None,
+                true, true, false, true, false, false, false, false, false, true, false, false, false, false, false, true, true, false, false) == LazyPlaceholderLevelUp.DeferReason.None,
                 "essential unit never deferred");
             Check(LazyPlaceholderLevelUp.ClassifyPlaceholderDefer(
-                true, true, false, true, false, false, false, false, false, false, true, false, false, false, false, true, true, false) == LazyPlaceholderLevelUp.DeferReason.None,
+                true, true, false, true, false, false, false, false, false, false, true, false, false, false, false, true, true, false, false) == LazyPlaceholderLevelUp.DeferReason.None,
                 "UseClassEquipment unit never deferred");
             Check(LazyPlaceholderLevelUp.ClassifyPlaceholderDefer(
-                true, true, false, true, false, false, false, false, false, false, false, true, false, false, false, true, true, false) == LazyPlaceholderLevelUp.DeferReason.None,
+                true, true, false, true, false, false, false, false, false, false, false, true, false, false, false, true, true, false, false) == LazyPlaceholderLevelUp.DeferReason.None,
                 "doll unit never deferred");
             Check(LazyPlaceholderLevelUp.ClassifyPlaceholderDefer(
-                true, true, false, true, false, false, false, false, false, false, false, false, true, false, false, true, true, false) == LazyPlaceholderLevelUp.DeferReason.None,
+                true, true, false, true, false, false, false, false, false, false, false, false, true, false, false, true, true, false, false) == LazyPlaceholderLevelUp.DeferReason.None,
                 "vendor unit never deferred");
             Check(LazyPlaceholderLevelUp.ClassifyPlaceholderDefer(
-                true, true, false, true, false, false, false, false, false, false, false, false, false, false, false, false, false, true) == LazyPlaceholderLevelUp.DeferReason.Hidden,
+                true, true, false, true, false, false, false, false, false, false, false, false, false, false, false, false, false, true, false) == LazyPlaceholderLevelUp.DeferReason.Hidden,
                 "hidden placeholder (!isInGame) defers across all areas");
             Check(LazyPlaceholderLevelUp.ClassifyPlaceholderDefer(
-                true, true, false, true, false, false, false, false, false, false, false, false, false, true, true, false, false, true) == LazyPlaceholderLevelUp.DeferReason.FinallyDead,
+                true, true, false, true, false, false, false, false, false, false, false, false, false, true, true, false, false, true, false) == LazyPlaceholderLevelUp.DeferReason.FinallyDead,
                 "dead placeholder (isFinallyDead) defers across all areas");
             Check(LazyPlaceholderLevelUp.ClassifyPlaceholderDefer(
-                true, true, false, true, false, false, false, false, false, false, false, false, false, true, false, true, true, false) == LazyPlaceholderLevelUp.DeferReason.HubCrowd,
+                true, true, false, true, false, false, false, false, false, false, false, false, false, true, false, true, true, false, false) == LazyPlaceholderLevelUp.DeferReason.HubCrowd,
                 "non-hostile optHide hub crowd defers out of combat");
             Check(LazyPlaceholderLevelUp.ClassifyPlaceholderDefer(
-                true, true, false, true, false, false, false, false, false, false, false, false, false, true, false, true, false, false) == LazyPlaceholderLevelUp.DeferReason.None,
+                true, true, false, true, false, false, false, false, false, false, false, false, false, true, false, true, false, false, false) == LazyPlaceholderLevelUp.DeferReason.None,
                 "visible hostile optHide unit never deferred");
             Check(LazyPlaceholderLevelUp.ClassifyPlaceholderDefer(
-                true, true, false, true, false, false, false, false, false, false, false, false, false, true, false, false, true, false) == LazyPlaceholderLevelUp.DeferReason.None,
+                true, true, false, true, false, false, false, false, false, false, false, false, false, true, false, false, true, false, false) == LazyPlaceholderLevelUp.DeferReason.None,
                 "visible non-optHide NPC never deferred");
             Check(LazyPlaceholderLevelUp.ClassifyPlaceholderDefer(
-                true, true, false, true, false, false, false, false, false, false, false, false, false, true, false, true, true, true) == LazyPlaceholderLevelUp.DeferReason.None,
+                true, true, false, true, false, false, false, false, false, false, false, false, false, true, false, true, true, true, false) == LazyPlaceholderLevelUp.DeferReason.None,
                 "hub crowd never deferred while player is in combat");
+            Check(LazyPlaceholderLevelUp.ClassifyPlaceholderDefer(
+                true, true, false, true, false, false, false, false, false, false, false, false, false, false, false, false, false, false, true) == LazyPlaceholderLevelUp.DeferReason.None,
+                "living hidden placeholder with unsafe facts never deferred");
+            Check(LazyPlaceholderLevelUp.ClassifyPlaceholderDefer(
+                true, true, false, true, false, false, false, false, false, false, false, false, false, true, false, true, true, false, true) == LazyPlaceholderLevelUp.DeferReason.None,
+                "living hub crowd placeholder with unsafe facts (e.g. Hurlun_DH) never deferred");
+            Check(LazyPlaceholderLevelUp.ClassifyPlaceholderDefer(
+                true, true, false, true, false, false, false, false, false, false, false, false, false, true, true, false, false, false, true) == LazyPlaceholderLevelUp.DeferReason.FinallyDead,
+                "dead placeholder still defers even when blueprint carries unsafe live facts");
+            Check(LazyPlaceholderLevelUp.ClassifyPlaceholderDefer(
+                true, true, false, true, false, false, false, false, false, false, false, false, false, false, true, false, false, false, true) == LazyPlaceholderLevelUp.DeferReason.FinallyDead,
+                "hidden dead placeholder classifies as FinallyDead regardless of unsafe facts");
 
-            Check(LazyPlaceholderLevelUp.ComputeTempHpToAdd(false, 6) == 0, "positive HP needs no temp guard");
-            Check(LazyPlaceholderLevelUp.ComputeTempHpToAdd(false, 1) == 0, "MinValue HP=1 needs no temp guard");
-            Check(LazyPlaceholderLevelUp.ComputeTempHpToAdd(false, 0) == 10 && LazyPlaceholderLevelUp.ComputeTempHpToAdd(false, -5) == 15,
-                "non-positive live HP receives exact temp guard delta to 10");
-            Check(LazyPlaceholderLevelUp.ComputeTempHpToAdd(true, 0) == 0, "dead placeholder needs no temp HP guard");
+            Check(LazyPlaceholderLevelUp.IsUnsafeDeferredComponent(new DeathOnLevelStacks()) &&
+                  LazyPlaceholderLevelUp.IsUnsafeDeferredComponent(new BuffSaveOrDieEachRound()) &&
+                  LazyPlaceholderLevelUp.IsUnsafeDeferredComponent(new EvaluatedUnitHealthTrigger()) &&
+                  LazyPlaceholderLevelUp.IsUnsafeDeferredComponent(new BuffDamageEachRound()) &&
+                  LazyPlaceholderLevelUp.IsUnsafeDeferredComponent(new BuffPoisonStatDamageContext()) &&
+                  LazyPlaceholderLevelUp.IsUnsafeDeferredComponent(new TemporaryHitPointsPerLevel()),
+                "IsUnsafeDeferredComponent flags lethal, level-dependent, and HP-trigger components");
+            Check(LazyPlaceholderLevelUp.IsUnsafeDeferredComponent(new AddGenericStatBonus { Stat = StatType.HitPoints, Value = -5 }) &&
+                  !LazyPlaceholderLevelUp.IsUnsafeDeferredComponent(new AddGenericStatBonus { Stat = StatType.HitPoints, Value = 5 }) &&
+                  !LazyPlaceholderLevelUp.IsUnsafeDeferredComponent(new AddGenericStatBonus { Stat = StatType.Strength, Value = -2 }),
+                "IsUnsafeDeferredComponent flags negative AddGenericStatBonus HitPoints only");
+            Check(LazyPlaceholderLevelUp.IsUnsafeDeferredComponent(new AddStatBonus { Stat = StatType.HitPoints, Value = -5 }) &&
+                  !LazyPlaceholderLevelUp.IsUnsafeDeferredComponent(new AddStatBonus { Stat = StatType.HitPoints, Value = 5 }),
+                "IsUnsafeDeferredComponent flags negative AddStatBonus HitPoints only");
+            Check(!LazyPlaceholderLevelUp.IsUnsafeDeferredComponent(null) &&
+                  !LazyPlaceholderLevelUp.IsUnsafeDeferredComponent(new Kingmaker.Blueprints.Classes.AddClassLevels()) &&
+                  !LazyPlaceholderLevelUp.IsUnsafeDeferredComponent(new Kingmaker.Blueprints.Classes.Experience.Experience()) &&
+                  !LazyPlaceholderLevelUp.HasUnsafeDeferredFacts(null),
+                "IsUnsafeDeferredComponent and HasUnsafeDeferredFacts treat benign and null inputs safely");
+
+            Check(LazyPlaceholderLevelUp.IsBenignDeferredBuff(null) &&
+                  LazyPlaceholderLevelUp.IsBenignDeferredBuff(new BlueprintBuff { name = "EmptyMarkerBuff", ComponentsArray = Array.Empty<BlueprintComponent>() }) &&
+                  LazyPlaceholderLevelUp.IsBenignDeferredBuff(new BlueprintBuff { name = "NPC_ProtectionXp", ComponentsArray = new BlueprintComponent[] { new AddStatBonus { Stat = StatType.AC, Value = 1 } } }) &&
+                  LazyPlaceholderLevelUp.IsBenignDeferredBuff(new BlueprintBuff { name = "NPC_Immortality", ComponentsArray = new BlueprintComponent[] { new AddStatBonus { Stat = StatType.AC, Value = 1 } } }) &&
+                  LazyPlaceholderLevelUp.IsBenignDeferredBuff(new BlueprintBuff { name = "NPC_Immortality_RepurposeBuff", ComponentsArray = new BlueprintComponent[] { new AddStatBonus { Stat = StatType.AC, Value = 1 } } }) &&
+                  LazyPlaceholderLevelUp.IsBenignDeferredBuff(new BlueprintBuff { name = "AttachAeonEyeBuffIfPlayerIsAeon", ComponentsArray = new BlueprintComponent[] { new AddStatBonus { Stat = StatType.AC, Value = 1 } } }),
+                "IsBenignDeferredBuff permits null, zero-component markers, and audited town-NPC buffs");
+            Check(!LazyPlaceholderLevelUp.IsBenignDeferredBuff(new BlueprintBuff { name = "NPC_Immortality", ComponentsArray = new BlueprintComponent[] { new DeathOnLevelStacks() } }) &&
+                  !LazyPlaceholderLevelUp.IsBenignDeferredBuff(new BlueprintBuff { name = "TemporaryNegativeLevelO", ComponentsArray = new BlueprintComponent[] { new AddStatBonus { Stat = StatType.AC, Value = 1 } } }) &&
+                  !LazyPlaceholderLevelUp.IsBenignDeferredBuff(new BlueprintBuff { name = "ModCustomBuff", ComponentsArray = new BlueprintComponent[] { new AddStatBonus { Stat = StatType.AC, Value = 1 } } }),
+                "IsBenignDeferredBuff rejects unsafe components on allowlisted buffs and all unknown/mod non-empty buffs");
+            Check(!LazyPlaceholderLevelUp.HasUnsafeDeferredFacts(new BlueprintUnit { ComponentsArray = new BlueprintComponent[] { new Kingmaker.Blueprints.Classes.AddClassLevels() } }) &&
+                  LazyPlaceholderLevelUp.HasUnsafeDeferredFacts(new BlueprintUnit { ComponentsArray = new BlueprintComponent[] { new DeathOnLevelStacks() } }),
+                "HasUnsafeDeferredFacts evaluates BlueprintUnit ComponentsArray accurately");
+
+            Check(LazyPlaceholderLevelUp.ComputeTempHpToAdd(false, 6, 6) == 0, "positive base/raw HP needs no temp guard");
+            Check(LazyPlaceholderLevelUp.ComputeTempHpToAdd(false, 0, 0) == 10 && LazyPlaceholderLevelUp.ComputeTempHpToAdd(false, 0, -5) == 15,
+                "MaxHP=0 live placeholder receives temp HP modifier delta to 10 despite MinValue=1 clamping");
+            Check(LazyPlaceholderLevelUp.ComputeTempHpToAdd(false, 0, 12) == 0, "live placeholder with >=10 raw HP needs no temp guard");
+            Check(LazyPlaceholderLevelUp.ComputeTempHpToAdd(true, 0, 0) == 0, "dead placeholder needs no temp HP guard");
+
+            Check(!LazyPlaceholderLevelUp.ShouldMaterializeOnLifeCheck(false, 0, 0, false, false, 10, false, false),
+                "healthy deferred placeholder needs no life-check materialization");
+            Check(!LazyPlaceholderLevelUp.ShouldMaterializeOnLifeCheck(true, 100, 0, true, true, 0, true, true),
+                "already finally-dead placeholder is not re-materialized on life-check");
+            Check(LazyPlaceholderLevelUp.ShouldMaterializeOnLifeCheck(false, 1, 0, false, false, 10, false, false) &&
+                  LazyPlaceholderLevelUp.ShouldMaterializeOnLifeCheck(false, 0, 1, false, false, 10, false, false) &&
+                  LazyPlaceholderLevelUp.ShouldMaterializeOnLifeCheck(false, 0, 0, true, false, 10, false, false) &&
+                  LazyPlaceholderLevelUp.ShouldMaterializeOnLifeCheck(false, 0, 0, false, true, 10, false, false) &&
+                  LazyPlaceholderLevelUp.ShouldMaterializeOnLifeCheck(false, 0, 0, false, false, 0, false, false) &&
+                  LazyPlaceholderLevelUp.ShouldMaterializeOnLifeCheck(false, 0, 0, false, false, 10, true, false) &&
+                  LazyPlaceholderLevelUp.ShouldMaterializeOnLifeCheck(false, 0, 0, false, false, 10, false, true),
+                "life-check guard materializes before lethality on any damage, kill flag, zero HP, negative levels, or petrified");
 
             var defaultConfig = new Configuration();
             Check(defaultConfig.LazyPlaceholderLevelUp, "Configuration.LazyPlaceholderLevelUp defaults to true");
@@ -582,9 +657,6 @@ internal static class Program
                     inspectType.Methods.Any(m => m.Name.String == "ForceRevealUnitInfo" && m.ParamDefs.Count == 1) &&
                     inspectType.Methods.Any(m => m.Name.String == "TryMakeKnowledgeCheck" && m.ParamDefs.Count == 1),
                     "dnlib confirms InspectUnitsManager ForceRevealUnitInfo and TryMakeKnowledgeCheck");
-                TypeDef dmgType = module.Find("Kingmaker.RuleSystem.Rules.Damage.RuleDealDamage", false);
-                Check(dmgType != null && dmgType.Methods.Any(m => m.Name.String == "OnTrigger" && m.ParamDefs.Count == 1),
-                    "dnlib confirms RuleDealDamage.OnTrigger(1)");
                 TypeDef upgType = module.Find("Kingmaker.EntitySystem.Entities.UnitUpgraderHelper", false);
                 Check(upgType != null && upgType.Methods.Any(m => m.Name.String == "ApplyUpgraders" && m.ParamDefs.Count == 4),
                     "dnlib confirms UnitUpgraderHelper.ApplyUpgraders(4)");
@@ -600,6 +672,35 @@ internal static class Program
                 TypeDef efcType = module.Find("Kingmaker.EntitySystem.EntityFactComponent", false);
                 Check(efcType != null && efcType.Methods.Any(m => m.Name.String == "Activate" && m.ParamDefs.Count == 0),
                     "dnlib confirms EntityFactComponent.Activate()");
+                TypeDef deathStacksType = module.Find("Kingmaker.Designers.Mechanics.Facts.DeathOnLevelStacks", false);
+                Check(deathStacksType != null && deathStacksType.Methods.Any(m => m.Name.String == "OnActivate" && m.ParamDefs.Count == 0),
+                    "dnlib confirms DeathOnLevelStacks.OnActivate()");
+                TypeDef lifeCtrlType = module.Find("Kingmaker.Controllers.Units.UnitLifeController", false);
+                Check(lifeCtrlType != null && lifeCtrlType.Methods.Any(m => m.Name.String == "ForceTickOnUnit" && m.ParamDefs.Count == 1),
+                    "dnlib confirms UnitLifeController.ForceTickOnUnit(UnitEntityData)");
+                TypeDef rulebookType = module.Find("Kingmaker.RuleSystem.Rulebook", false);
+                Check(rulebookType != null && rulebookType.Methods.Any(m => m.Name.String == "AssignSource" && m.ParamDefs.Count == 1),
+                    "dnlib confirms Rulebook.AssignSource(RulebookEvent)");
+                TypeDef ruleEvtType = module.Find("Kingmaker.RuleSystem.RulebookEvent", false);
+                Check(ruleEvtType != null && ruleEvtType.Methods.Any(m => m.Name.String == "GetRuleTarget" && m.ParamDefs.Count == 0),
+                    "dnlib confirms RulebookEvent.GetRuleTarget()");
+                TypeDef initHandlerType = module.Find("Kingmaker.PubSubSystem.IUnitInitializedHandler", false);
+                Check(initHandlerType != null && initHandlerType.Methods.Any(m => m.Name.String == "HandleUnitInitialized" && m.ParamDefs.Count == 0),
+                    "dnlib confirms IUnitInitializedHandler.HandleUnitInitialized()");
+                TypeDef itemSlotType = module.Find("Kingmaker.Items.Slots.ItemSlot", false);
+                Check(itemSlotType != null &&
+                    itemSlotType.Methods.Any(m => m.Name.String == "CanInsertItem" && m.ParamDefs.Count == 2) &&
+                    itemSlotType.Methods.Any(m => m.Name.String == "InsertItem" && m.ParamDefs.Count == 1),
+                    "dnlib confirms ItemSlot CanInsertItem(2) and InsertItem(1)");
+                TypeDef addFactsType = module.Find("Kingmaker.UnitLogic.FactLogic.AddFacts", false);
+                Check(addFactsType != null && addFactsType.Methods.Any(m => m.Name.String == "get_Facts" && m.ParamDefs.Count == 0),
+                    "dnlib confirms AddFacts.get_Facts");
+                TypeDef lvlLessType = module.Find("Kingmaker.Designers.EventConditionActionSystem.Conditions.IsUnitLevelLessThan", false);
+                Check(lvlLessType != null && lvlLessType.Methods.Any(m => m.Name.String == "CheckCondition" && m.ParamDefs.Count == 0),
+                    "dnlib confirms IsUnitLevelLessThan.CheckCondition()");
+                TypeDef unitCharLvlType = module.Find("Kingmaker.Designers.EventConditionActionSystem.Conditions.UnitCharacterLevel", false);
+                Check(unitCharLvlType != null && unitCharLvlType.Methods.Any(m => m.Name.String == "GetValueInternal" && m.ParamDefs.Count == 0),
+                    "dnlib confirms UnitCharacterLevel.GetValueInternal()");
             }
 
             bool lazyInstalled = LazyPlaceholderLevelUp.Initialize(null, true);
@@ -620,6 +721,44 @@ internal static class Program
                 }
                 Check(LazyPlaceholderLevelUp.GetCurrentRuntime() == null && LazyPlaceholderLevelUp.Faults == 0,
                     "GetCurrentRuntime returns null after exiting event context");
+
+                Check(LazyPlaceholderLevelUp.GetCurrentEmptyDataRuntime() == null && LazyPlaceholderLevelUp.Faults == 0,
+                    "GetCurrentEmptyDataRuntime returns null outside event context without throwing");
+                var emptyRt = new UnitBuffComponentDelegate<EmptyComponentData>.UnitBuffComponentRuntime();
+                using (emptyRt.RequestEventContext())
+                {
+                    Check(ReferenceEquals(LazyPlaceholderLevelUp.GetCurrentEmptyDataRuntime(), emptyRt),
+                        "GetCurrentEmptyDataRuntime resolves closed EmptyComponentData runtime inside event context");
+                }
+                Check(LazyPlaceholderLevelUp.GetCurrentEmptyDataRuntime() == null && LazyPlaceholderLevelUp.Faults == 0,
+                    "GetCurrentEmptyDataRuntime returns null after exiting event context");
+
+                var onInGameMethod = HarmonyLib.AccessTools.DeclaredMethod(typeof(UnitEntityData), "OnIsInGameChanged", Type.EmptyTypes);
+                var onInGameInfo = HarmonyLib.Harmony.GetPatchInfo(onInGameMethod);
+                Check(onInGameInfo != null &&
+                      onInGameInfo.Prefixes.Any(p => p.owner == LazyPlaceholderLevelUp.Owner) &&
+                      !onInGameInfo.Postfixes.Any(p => p.owner == LazyPlaceholderLevelUp.Owner),
+                    "OnIsInGameChanged uses a Prefix (not Postfix) before Buffs activate");
+
+                var deathStacksMethod = HarmonyLib.AccessTools.DeclaredMethod(typeof(DeathOnLevelStacks), "OnActivate", Type.EmptyTypes);
+                var forceTickMethod = HarmonyLib.AccessTools.DeclaredMethod(typeof(UnitLifeController), "ForceTickOnUnit", new[] { typeof(UnitEntityData) });
+                var assignSourceMethod = HarmonyLib.AccessTools.DeclaredMethod(typeof(Rulebook), "AssignSource", new[] { typeof(RulebookEvent) });
+                var lvlLessMethod = HarmonyLib.AccessTools.DeclaredMethod(typeof(IsUnitLevelLessThan), "CheckCondition", Type.EmptyTypes);
+                var charLvlMethod = HarmonyLib.AccessTools.DeclaredMethod(typeof(UnitCharacterLevel), "GetValueInternal", Type.EmptyTypes);
+                Check(HarmonyLib.Harmony.GetPatchInfo(deathStacksMethod)?.Prefixes.Any(p => p.owner == LazyPlaceholderLevelUp.Owner) == true &&
+                      HarmonyLib.Harmony.GetPatchInfo(forceTickMethod)?.Prefixes.Any(p => p.owner == LazyPlaceholderLevelUp.Owner) == true &&
+                      HarmonyLib.Harmony.GetPatchInfo(assignSourceMethod)?.Prefixes.Any(p => p.owner == LazyPlaceholderLevelUp.Owner) == true &&
+                      HarmonyLib.Harmony.GetPatchInfo(lvlLessMethod)?.Prefixes.Any(p => p.owner == LazyPlaceholderLevelUp.Owner) == true &&
+                      HarmonyLib.Harmony.GetPatchInfo(charLvlMethod)?.Prefixes.Any(p => p.owner == LazyPlaceholderLevelUp.Owner) == true,
+                    "all runtime hard-guard prefixes (including Rulebook.AssignSource) attach under LazyPlaceholderLevelUp.Owner");
+
+                var dealDmgMethod = HarmonyLib.AccessTools.DeclaredMethod(typeof(RuleDealDamage), "OnTrigger", new[] { typeof(RulebookEventContext) });
+                var drainEnergyMethod = HarmonyLib.AccessTools.DeclaredMethod(typeof(RuleDrainEnergy), "OnTrigger", new[] { typeof(RulebookEventContext) });
+                var statDmgMethod = HarmonyLib.AccessTools.DeclaredMethod(typeof(RuleDealStatDamage), "OnTrigger", new[] { typeof(RulebookEventContext) });
+                Check(HarmonyLib.Harmony.GetPatchInfo(dealDmgMethod)?.Prefixes.Any(p => p.owner == LazyPlaceholderLevelUp.Owner) != true &&
+                      HarmonyLib.Harmony.GetPatchInfo(drainEnergyMethod)?.Prefixes.Any(p => p.owner == LazyPlaceholderLevelUp.Owner) != true &&
+                      HarmonyLib.Harmony.GetPatchInfo(statDmgMethod)?.Prefixes.Any(p => p.owner == LazyPlaceholderLevelUp.Owner) != true,
+                    "lagging OnTrigger rule patches are superseded by early Rulebook.AssignSource prefix");
                 LazyPlaceholderLevelUp.Configure(false);
                 Check(!LazyPlaceholderLevelUp.Enabled, "lazy placeholder switch turns off");
                 LazyPlaceholderLevelUp.Configure(true);

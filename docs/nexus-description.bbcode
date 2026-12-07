@@ -1,4 +1,4 @@
-[quote][b]PerformanceImprove v0.8.0 — Shorter loading times, longer life. / 更短的加载时间，更长的寿命[/b]
+[quote][b]PerformanceImprove v0.8.1 — Shorter loading times, longer life. / 更短的加载时间，更长的寿命[/b]
 Please back up your saves before installing. Starting in [b]v0.8.0[/b], all 18 performance optimizations default to [b]ON[/b], while debug/compatibility safety flags stay [b]OFF[/b]. Every option can be toggled inside the bilingual UMM menu ([b]Ctrl + F10[/b]).
 [b]Source & Issue Tracker:[/b] [url=https://github.com/NoFires/PerformanceImprove]https://github.com/NoFires/PerformanceImprove[/url]
 
@@ -70,10 +70,10 @@ Defers [font=Courier New]AddClassLevels[/font] on hidden/dead/non-hostile hub-cr
 [olist]
 [*]Back up your save folder / 先备份您的存档目录：
 [font=Courier New]%UserProfile%\AppData\LocalLow\Owlcat Games\Pathfinder Wrath Of The Righteous\Saved Games[/font][/*]
-[*]Drop [font=Courier New]PerformanceImprove-0.8.0.zip[/font] into Unity Mod Manager, or extract the [font=Courier New]PerformanceImprove[/font] folder into [font=Courier New]<GameDirectory>/Mods/[/font].
+[*]Drop [font=Courier New]PerformanceImprove-0.8.1.zip[/font] into Unity Mod Manager, or extract the [font=Courier New]PerformanceImprove[/font] folder into [font=Courier New]<GameDirectory>/Mods/[/font].
 将压缩包拖入 UMM 安装，或解压出 [font=Courier New]PerformanceImprove[/font] 文件夹放入 [font=Courier New]<游戏根目录>/Mods/[/font]。[/*]
-[*]Launch the game, press [b]Ctrl + F10[/b], verify version [b]0.8.0[/b], switch UI language ([font=Courier New]Auto / 简体中文 / English[/font]) if needed, and customize any options as desired.
-启动游戏按 [b]Ctrl + F10[/b] 打开 UMM，确认版本为 [b]0.8.0[/b]，可按需切换中英文界面与调整开关配置。[/*]
+[*]Launch the game, press [b]Ctrl + F10[/b], verify version [b]0.8.1[/b], switch UI language ([font=Courier New]Auto / 简体中文 / English[/font]) if needed, and customize any options as desired.
+启动游戏按 [b]Ctrl + F10[/b] 打开 UMM，确认版本为 [b]0.8.1[/b]，可按需切换中英文界面与调整开关配置。[/*]
 [/olist]
 
 [b]Updating / 更新：[/b]Overwrite files while keeping [font=Courier New]Settings.xml[/font], [font=Courier New]GcGuard.json[/font], and [font=Courier New]Logs/[/font] to preserve your settings.
@@ -84,7 +84,8 @@ Defers [font=Courier New]AddClassLevels[/font] on hidden/dead/non-hostile hub-cr
 [spoiler][b]Technical Details & Changelog / 技术细节与更新日志[/b]
 [list]
 [*][b]Target Game Build:[/b] WotR v2.7.0x ([font=Courier New]Assembly-CSharp.dll[/font] SHA256 [font=Courier New]2cb7160b7154d4ffacc77b9c51b1eb26199e1294300f04fdfc073367b2ef8953[/font]).[/*]
-[*][b]Offline Checks (0.8.0):[/b] 804 checks across 7 managed suites (32 lifecycle, 135 NPC views integrated, 39 integration/L10n, 40 merchant, 35 diagnostics, 429 load cleanup, 94 GC/reflection bake) + 135 standalone NPC checks + [font=Courier New]analyze_performance_log.py --selftest[/font], all passing with 0 warnings / 0 errors.[/*]
+[*][b]Offline Checks (0.8.1):[/b] 832 checks across 7 managed suites (32 lifecycle, 135 NPC views integrated, 39 integration/L10n, 40 merchant, 35 diagnostics, 457 load cleanup, 94 GC/reflection bake) + 135 standalone NPC checks + [font=Courier New]analyze_performance_log.py --selftest[/font], all passing with 0 warnings / 0 errors.[/*]
+[*][b]0.8.1:[/b] Fixed critical [font=Courier New]LazyPlaceholderLevelUp[/font] bug where living placeholders carrying [font=Courier New]DeathOnLevelStacks[/font] buffs (such as [font=Courier New]Hurlun_DH[/font] before the Defender's Heart tavern defense) could be killed while deferred; added conservative [font=Courier New]BlueprintBuff[/font] allowlist + recursive [font=Courier New]AddFacts[/font] screening, moved [font=Courier New]OnIsInGameChanged[/font] to Prefix, replaced lagging rule [font=Courier New]OnTrigger[/font] patches with early [font=Courier New]Rulebook.AssignSource[/font] Prefix, switched temp HP guard to non-mutating [font=Courier New]Modifier[/font], re-raised [font=Courier New]IUnitInitializedHandler[/font] for [font=Courier New]DifficultyStatAdvancement[/font], and safely re-equipped deferred proficiency-gated gear.[/*]
 [*][b]0.8.0:[/b] Added [font=Courier New]FastCharGenAndLevelUp[/font] (preview batching, VirtualList stationary-drag/UP-scroll visible-buffer fix, wheel hover debounce & phase [font=Courier New]OnPointerExit[/font] suppression, [font=Courier New]DetachView[/font] cleanup, and [font=Courier New]InfoSectionVM[/font] semantic dedup); [font=Courier New]FastFontRendering[/font] (36px/2048px dynamic TMP atlas, [font=Courier New]FontMod[/font] cache, batch glyph load & active-font prewarm); [font=Courier New]FastBlueprintLoading[/font]; [font=Courier New]SaveGcSkip[/font]; [font=Courier New]DeferDistantReflectionProbes[/font]; SHA256 file caching; and enabled all 18 performance optimizations out of the box (safety/debug toggles remain OFF).[/*]
 [*][b]0.7.0:[/b] Added Incremental GC with [font=Courier New]GcGuard[/font] crash rollback; [font=Courier New]FastReflectionProbeBake[/font]; [font=Courier New]LazyPlaceholderLevelUp[/font]; broadened [font=Courier New]Npc.DeferPlaceholders[/font] & [font=Courier New]Npc.AllPeacefulAreas[/font] with roaming exclusions and frame/atlas backpressure throttling; [font=Courier New]DeferCustomNpcPortraitsScan[/font] & [font=Courier New]FastCodexLibBpCache[/font]; [font=Courier New]SmoothSelectionAndOvertips[/font]; [font=Courier New]CleanDeadCorpsesOnWorldMap[/font]; [font=Courier New]DeferAreaAssetUnload[/font] (16+ GB RAM); and grouped bilingual (ZH/EN) UMM settings UI.[/*]
 [*][b]0.5.4:[/b] Fixed Drezen loading-screen warmup regression via [font=Courier New]LoadingProcess.StartLoadingProcess[/font]; decoupled load sub-switches; fixed probes and CSV/JSONL logging stability.[/*]

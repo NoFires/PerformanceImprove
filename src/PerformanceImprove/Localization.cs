@@ -55,8 +55,8 @@ namespace PerformanceImprove
             {
                 "header.title",
                 new Entry(
-                    "PerformanceImprove 0.8.0 — 性能优化套件",
-                    "PerformanceImprove 0.8.0 — Performance Suite")
+                    "PerformanceImprove 0.8.1 — 性能优化套件",
+                    "PerformanceImprove 0.8.1 — Performance Suite")
             },
             {
                 "header.subtitle",
