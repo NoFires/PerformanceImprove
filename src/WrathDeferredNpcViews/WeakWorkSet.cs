@@ -10,6 +10,9 @@ namespace WrathDeferredNpcViews
         {
             internal readonly WeakReference<T> Target;
             internal bool Done;
+            internal bool UrgentRetryUsed;
+            internal int Failures;
+            internal double RetryAt;
             internal State(T target) { Target = new WeakReference<T>(target); }
         }
         private readonly ConditionalWeakTable<T, State> states = new ConditionalWeakTable<T, State>();
@@ -26,6 +29,15 @@ namespace WrathDeferredNpcViews
             return true;
         }
         internal bool Contains(T item) => item != null && states.TryGetValue(item, out var s) && !s.Done;
+        internal bool Ready(T item, double now, bool urgent) =>
+            states.TryGetValue(item, out var s) && !s.Done && (now >= s.RetryAt || (urgent && !s.UrgentRetryUsed));
+        internal void Failed(T item, double now, bool urgent)
+        {
+            if (!states.TryGetValue(item, out var s)) return;
+            s.UrgentRetryUsed = urgent;
+            s.Failures = Math.Min(3, s.Failures + 1);
+            s.RetryAt = now + (1 << s.Failures);
+        }
         internal bool HasCapacity
         {
             get { return pending.Count < capacity || PendingCount < capacity; }

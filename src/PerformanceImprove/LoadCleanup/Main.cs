@@ -13,6 +13,23 @@ using UnityModManagerNet;
 
 namespace PerformanceImprove.LoadCleanup
 {
+    // Compare three successive transitions without retaining area or scene references.
+    internal struct MemoryGrowth
+    {
+        private long unity, mono, lastUnity, lastMono;
+        internal bool Observe(long reserved, long heap)
+        {
+            if (reserved <= 0 || heap <= 0) { this = default; return false; }
+            bool pressure = (lastUnity > 0 && reserved > unity && unity > lastUnity && reserved - lastUnity >= 512) ||
+                (lastMono > 0 && heap > mono && mono > lastMono && heap - lastMono >= 384);
+            lastUnity = pressure ? 0 : unity;
+            lastMono = pressure ? 0 : mono;
+            unity = reserved;
+            mono = heap;
+            return pressure;
+        }
+    }
+
     /// <summary>
     /// Game.LoadArea registers UnloadUnusedAssetsCoroutine twice for every transition.
     /// A normal transition may skip the second pass when no work occurs between the two.
@@ -44,6 +61,14 @@ namespace PerformanceImprove.LoadCleanup
         internal static long SkippedSaveLoad;
         internal static long SkippedSmartArea;
         internal static int ConsecutiveSmartSkips => consecutiveSmartSkips;
+        private static MemoryGrowth growth;
+        private static bool monitorGrowth = true;
+        internal static bool MonitorGrowth
+        {
+            get => monitorGrowth;
+            set { if (monitorGrowth != value) growth = default; monitorGrowth = value; }
+        }
+        internal static long GuardedLoads;
 
         internal static bool Initialize(UnityModManager.ModEntry modEntry)
         {
@@ -118,10 +143,10 @@ namespace PerformanceImprove.LoadCleanup
             }
             catch (Exception ex)
             {
-                enabled = false;
-                harmony?.UnpatchAll(Owner);
-                harmony = null;
-                entry.Logger.LogException(ex);
+                // Child patches have independent Harmony owners and may already be running.
+                try { Toggle(false); }
+                finally { Unload(); }
+                entry?.Logger?.LogException(ex);
                 return false;
             }
         }
@@ -129,6 +154,7 @@ namespace PerformanceImprove.LoadCleanup
         internal static bool Toggle(bool value)
         {
             enabled = value;
+            growth = default;
             TextureBurst.RuntimeOn = value;
             SaveUpgrade.RuntimeOn = value;
             LegacyEnchantmentTolerance.RuntimeOn = value;
@@ -224,6 +250,8 @@ namespace PerformanceImprove.LoadCleanup
         internal static void Tick()
         {
             FastReflectionBake.Tick();
+            FastFontRendering.Tick();
+            LazyPlaceholderLevelUp.Tick();
         }
 
         internal static long PumpedTextures => TextureBurst.Pumped;
@@ -315,6 +343,7 @@ namespace PerformanceImprove.LoadCleanup
 
         internal static bool Unload()
         {
+            growth = default;
             enabled = false;
             TextureBurst.Unload();
             SaveUpgrade.Unload();
@@ -382,6 +411,7 @@ namespace PerformanceImprove.LoadCleanup
             // WhenAreaIsUnloaded may run an autosave between the two cleanups.
             if (forceUnload || autoSaveMode == AutoSaveMode.WhenAreaIsUnloaded)
             {
+                growth = default;
                 State.BeginPasses(false, false);
                 return;
             }
@@ -392,6 +422,13 @@ namespace PerformanceImprove.LoadCleanup
             if (!targetArea.IsGlobalMap && (isNormal ? deferAreaAssetUnload && skipSecond : skipSaveLoadFirst))
             {
                 SafeReadMemoryMb(out long reservedMb, out long monoMb);
+                if (MonitorGrowth && growth.Observe(reservedMb, monoMb))
+                {
+                    GuardedLoads++;
+                    consecutiveSmartSkips = 0;
+                    State.BeginPasses(false, false);
+                    return;
+                }
                 int sysMb = SafeReadSystemMemoryMb();
                 skipFirst = isNormal
                     ? ShouldDeferNormalFirstUnload(deferAreaAssetUnload, skipNormalSecond, forceUnload,
@@ -399,6 +436,7 @@ namespace PerformanceImprove.LoadCleanup
                     : ShouldSkipSaveLoadCleanup(skipSaveLoadFirst, sysMb) && HasMemoryHeadroom(reservedMb, monoMb);
             }
 
+            else growth = default;
             State.BeginPasses(skipFirst, skipSecond, isNormal && skipFirst);
         }
 

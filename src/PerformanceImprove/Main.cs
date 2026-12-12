@@ -9,6 +9,7 @@ using Lifecycle = WrathLifecycleFix.Main;
 using NpcViews = WrathDeferredNpcViews.Main;
 using MerchantCleanup = PerformanceImprove.Merchant.Main;
 using LoadFeature = PerformanceImprove.LoadCleanup.Main;
+using ModRanking = PerformanceImprove.Diagnostics.ModRanking;
 
 namespace PerformanceImprove
 {
@@ -19,6 +20,13 @@ namespace PerformanceImprove
         public bool MerchantSaleCleanup = true;
         public bool Diagnostics = true;
         public bool DiagnosticsLightweight = false;
+        public bool ModTimings = false;
+        public bool AdaptiveNpcWarmup = true;
+        public bool NpcDetails = false;
+        public bool ReuseCharacterAtlases = false;
+        public bool FastCustomNpcPortraits = false;
+        public bool MemoryGrowthGuard = true;
+        public PerformanceProfile BeforePreset;
         public bool SkipDuplicateLoadCleanup = true;
         public bool SkipFirstCleanupOnSaveLoad = true;
         // Skip the TabletopTweaks -117 JSON migration when the file has no TabletopTweaks type names.
@@ -86,7 +94,7 @@ namespace PerformanceImprove
                 config.DeferCustomNpcPortraitsScan || config.FastCodexLibBpCache ||
                 config.SmoothSelectionAndOvertips || config.CleanDeadCorpsesOnWorldMap ||
                 config.DeferAreaAssetUnload || config.FastCharGenAndLevelUp ||
-                config.FastFontRendering ||
+                config.FastFontRendering || config.ReuseCharacterAtlases || config.FastCustomNpcPortraits ||
                 config.FastBlueprintLoading || config.SkipSaveGc || config.DeferDistantReflectionProbes);
 
         public static bool Load(UnityModManager.ModEntry modEntry)
@@ -101,21 +109,19 @@ namespace PerformanceImprove
                 configuration.UiLanguage = UiLanguage.Normalize(configuration.UiLanguage);
                 configuration.Npc = configuration.Npc ?? new WrathDeferredNpcViews.Settings();
                 GcTuning.Main.Initialize(entry, configuration);
+                WrathDeferredNpcViews.NpcDiagnostics.Enabled = configuration.NpcDetails;
+                LoadFeature.MonitorGrowth = configuration.MemoryGrowthGuard;
+                ConfigureProfile();
                 LoadFeature.ConfigureNormalSkip(configuration.SkipDuplicateLoadCleanup);
-                LoadFeature.Configure(configuration.SkipFirstCleanupOnSaveLoad);
-                LoadFeature.ConfigureTexture(configuration.FastTextureWait, configuration.TextureWaitBurst);
                 LoadFeature.ConfigureSaveUpgrade(configuration.SkipNoOpSaveUpgrades);
                 LoadFeature.ConfigureLegacyTolerance(configuration.LegacySaveEnchantmentTolerance);
                 LoadFeature.ConfigureReflectionBake(configuration.FastReflectionProbeBake);
-                LoadFeature.ConfigureLazyPlaceholderLevelUp(configuration.LazyPlaceholderLevelUp);
                 LoadFeature.ConfigureStartupModOpts(configuration.DeferCustomNpcPortraitsScan, configuration.FastCodexLibBpCache);
                 LoadFeature.ConfigureSelectionOvertipFix(configuration.SmoothSelectionAndOvertips);
                 LoadFeature.ConfigureDeadCorpseCleanup(configuration.CleanDeadCorpsesOnWorldMap);
-                LoadFeature.ConfigureSmartAssetUnload(configuration.DeferAreaAssetUnload);
                 LoadFeature.ConfigureFastCharGen(configuration.FastCharGenAndLevelUp);
                 LoadFeature.ConfigureFastFontRendering(configuration.FastFontRendering);
                 LoadFeature.ConfigureFastBlueprintLoading(configuration.FastBlueprintLoading);
-                LoadFeature.ConfigureSkipSaveGc(configuration.SkipSaveGc);
                 LoadFeature.ConfigureDistantReflectionBake(configuration.DeferDistantReflectionProbes);
                 diagnostics = new Diagnostics.ProbeHost(entry, configuration.DiagnosticsSampleSeconds, configuration.DiagnosticsMaxMegabytes)
                 { Lightweight = configuration.DiagnosticsLightweight };
@@ -137,10 +143,17 @@ namespace PerformanceImprove
                 if (!EnableFeatures())
                     throw new InvalidOperationException("No selected performance feature could initialize");
                 entry.OnToggle = Toggle;
-                entry.OnUnload = _ => { if (!features.Unload()) return false; GcTuning.Main.Unload(); return true; };
+                entry.OnUnload = _ =>
+                {
+                    if (!features.Unload() || !ModRanking.Stop()) return false;
+                    WrathDeferredNpcViews.NpcDiagnostics.Enabled = false;
+                    GcTuning.Main.Unload();
+                    return true;
+                };
                 entry.OnUpdate = (_, delta) =>
                 {
                     features.Tick(delta);
+                    if (ModRanking.Active) ModRanking.Tick();
                     if (configuration.DebugReloadAreaKey && Input.GetKeyDown(KeyCode.F11))
                         ReloadCurrentArea();
                 };
@@ -156,6 +169,7 @@ namespace PerformanceImprove
             {
                 GcTuning.Main.Unload();
                 features?.Unload();
+                ModRanking.Stop();
                 entry.Logger.LogException(ex); return false;
             }
         }
@@ -178,13 +192,58 @@ namespace PerformanceImprove
             }
         }
 
-        private static bool EnableFeatures() => features.Enable(configuration.LifecycleCleanup, configuration.DeferredNpcViews,
-            configuration.MerchantSaleCleanup, configuration.Diagnostics, AnyLoadFeatureEnabled(configuration),
-            configuration.SpellbookCopyFast, configuration.FastProgressionPanel);
+        private static bool EnableFeatures()
+        {
+            if (configuration.ModTimings && !ModRanking.Start()) entry.Logger.Log("Mod timings: " + ModRanking.Error);
+            return features.Enable(configuration.LifecycleCleanup, configuration.DeferredNpcViews,
+                configuration.MerchantSaleCleanup, configuration.Diagnostics, AnyLoadFeatureEnabled(configuration),
+                configuration.SpellbookCopyFast, configuration.FastProgressionPanel);
+        }
+
+        private static void ConfigureProfile()
+        {
+            NpcViews.AdaptiveWarmup = configuration.AdaptiveNpcWarmup;
+            LoadCleanup.AtlasReuse.Enabled = configuration.ReuseCharacterAtlases;
+            LoadCleanup.PortraitFastPath.Enabled = configuration.FastCustomNpcPortraits;
+            LoadFeature.Configure(configuration.SkipFirstCleanupOnSaveLoad);
+            LoadFeature.ConfigureTexture(configuration.FastTextureWait, configuration.TextureWaitBurst);
+            LoadFeature.ConfigureSmartAssetUnload(configuration.DeferAreaAssetUnload);
+            LoadFeature.ConfigureSkipSaveGc(configuration.SkipSaveGc);
+            LoadFeature.ConfigureLazyPlaceholderLevelUp(configuration.LazyPlaceholderLevelUp);
+        }
+
+        internal static bool ApplyPreset(Preset preset)
+        {
+            var before = PerformanceProfile.Capture(configuration);
+            var saved = configuration.BeforePreset;
+            try
+            {
+                PerformanceProfile.Apply(configuration, preset);
+                bool scopeChanged = before.AllNpcs != configuration.Npc.AllNonPartyNpcs;
+                if ((!features.Npc.Active || !scopeChanged || NpcViews.PrepareScopeChange()) &&
+                    (!features.Enabled || features.Progression.Set(configuration.FastProgressionPanel)))
+                {
+                    ConfigureProfile();
+                    if (SyncLoadSlot())
+                    {
+                        diagnostics.NextSegment();
+                        return true;
+                    }
+                }
+            }
+            catch (Exception ex) { entry.Logger.LogException(ex); }
+            before.Restore(configuration);
+            configuration.BeforePreset = saved;
+            try { ConfigureProfile(); SyncLoadSlot(); }
+            catch (Exception ex) { entry.Logger.LogException(ex); }
+            if (features.Enabled) features.Progression.Set(before.Progression);
+            return false;
+        }
 
         private static bool Toggle(UnityModManager.ModEntry _, bool value)
         {
-            bool result = value ? EnableFeatures() : features.Disable();
+            bool result = value ? EnableFeatures() : features.Disable(ModRanking.Stop);
+            if (value && !result) ModRanking.Stop();
             if (result) GcTuning.Main.OnToggleMod(value, configuration);
             ReportErrors(); return result;
         }

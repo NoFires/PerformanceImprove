@@ -56,6 +56,7 @@ namespace PerformanceImprove.LoadCleanup
             Enabled = enabled;
             Burst = ClampBurst(burst);
             if (installed) return true;
+            AtlasReuse.Initialize(entry);
             try
             {
                 MethodInfo factory = AccessTools.Method(typeof(Game), "AwaitTextureCompression", Type.EmptyTypes);
@@ -142,6 +143,7 @@ namespace PerformanceImprove.LoadCleanup
 
         internal static void Unload()
         {
+            AtlasReuse.Unload();
             Active = false;
             Reentering = false;
             windowOpen = false;

@@ -47,6 +47,32 @@ internal static class Program
     private static int levelMaterializations;
     private static void CountMaterialization() => levelMaterializations++;
 
+    private static bool sawPartialLoad;
+    private static void FailDuringLoad()
+    {
+        sawPartialLoad = TextureBurst.HasWindowPatch && SaveUpgrade.HasPatch;
+        throw new InvalidOperationException("simulated load feature failure");
+    }
+
+    private static void VerifyLoadRollback()
+    {
+        var harness = new HarmonyLib.Harmony("checks.load.rollback");
+        try
+        {
+            sawPartialLoad = false;
+            harness.Patch(HarmonyLib.AccessTools.Method(typeof(LegacyEnchantmentTolerance), "Initialize"),
+                prefix: new HarmonyLib.HarmonyMethod(typeof(Program), nameof(FailDuringLoad)));
+            Check(!PerformanceImprove.LoadCleanup.Main.Initialize(null) && sawPartialLoad,
+                "an exception after two load patches install reports initialization failure without a logger");
+            Check(!TextureBurst.RuntimeOn && !SaveUpgrade.RuntimeOn && !FastBlueprintLoading.RuntimeOn && !SaveGcSkip.RuntimeOn,
+                "failed initialization disables installed and pending load features");
+            Check(!HarmonyLib.Harmony.HasAnyPatches("PerformanceImprove.LoadCleanup") &&
+                !HarmonyLib.Harmony.HasAnyPatches(TextureBurst.Owner) && !HarmonyLib.Harmony.HasAnyPatches(SaveUpgrade.Owner),
+                "failed initialization removes both parent and child load patches");
+        }
+        finally { harness.UnpatchAll(harness.Id); }
+    }
+
     private static void VerifyLevelQueries(System.Reflection.MethodInfo condition, System.Reflection.MethodInfo evaluator)
     {
         var harness = new HarmonyLib.Harmony("checks.levelquery");
@@ -114,8 +140,20 @@ internal static class Program
                 @"D:\SteamLibrary\steamapps\common\Pathfinder Second Adventure\Wrath_Data\Managed";
             string gamePath = Path.Combine(managed, "Assembly-CSharp.dll");
             Check(File.Exists(gamePath), "Assembly-CSharp.dll is available for metadata checks");
+            var pressure = new MemoryGrowth();
+            Check(!pressure.Observe(1100, 650) && !pressure.Observe(1460, 722) && pressure.Observe(1700, 730),
+                "sustained Unity growth retains a cleanup before absolute limits");
+            Check(!pressure.Observe(1701, 750) && !pressure.Observe(1700, 820) && !pressure.Observe(1700, 0) &&
+                !pressure.Observe(1700, 1200), "invalid and falling samples break a memory growth streak");
+            Check(!pressure.Observe(1600, 1400) && pressure.Observe(1600, 1620),
+                "managed heap pressure is independent of native memory");
+            var atlasOnly = CreateAllLoadFlagsOff(); atlasOnly.ReuseCharacterAtlases = true;
+            var portraitsOnly = CreateAllLoadFlagsOff(); portraitsOnly.FastCustomNpcPortraits = true;
+            Check(PerformanceImprove.Main.AnyLoadFeatureEnabled(atlasOnly) && PerformanceImprove.Main.AnyLoadFeatureEnabled(portraitsOnly),
+                "texture reuse and portrait streaming can each run alone");
             LoadGuardChecks.VerifyCleanup(Check);
             LoadGuardChecks.VerifySaveHook(Check);
+            RankingChecks.Run(Check);
             PreviewChecks.Run(Check);
             ProbeChecks.Run(Check);
             CacheChecks.Run(Check);
@@ -384,11 +422,14 @@ internal static class Program
             // 9. Cleanup skip is attached where the loading manager receives each process: the
             // coroutine factory is inlined into LoadArea in the shipping build (2026-10-31: the
             // prefix on UnloadUnusedAssetsCoroutine never fired and both cleanups always ran).
+            VerifyLoadRollback();
             bool cleanupInstalled = PerformanceImprove.LoadCleanup.Main.Initialize(null);
             if (!cleanupInstalled) Console.Error.WriteLine("LoadCleanup.Main.Initialize failed offline");
             Check(cleanupInstalled, "load-cleanup patches install offline");
             try
             {
+                Check(TextureBurst.RuntimeOn && TextureBurst.HasWindowPatch && SaveUpgrade.RuntimeOn && SaveUpgrade.HasPatch,
+                    "retry after failed load initialization reinstalls child patches");
                 LoadGuardChecks.VerifyLoadPrefix(Check);
                 var cleanupType = typeof(Kingmaker.Game)
                     .GetNestedTypes(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic)

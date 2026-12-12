@@ -110,11 +110,13 @@ namespace PerformanceImprove.LoadCleanup
 
         internal static void Toggle(bool value)
         {
+            if (!value) PortraitFastPath.Flush();
             RuntimeOn = value;
         }
 
         internal static void Unload()
         {
+            PortraitFastPath.Unload();
             try { harmony?.UnpatchAll(Owner); } catch { }
             harmony = null;
             installed = false;
@@ -166,7 +168,8 @@ namespace PerformanceImprove.LoadCleanup
                 try
                 {
                     string name = asm.GetName().Name;
-                    if (!CnpPatched && string.Equals(name, "CustomNpcPortraits", StringComparison.Ordinal))
+                    if ((!CnpPatched || (PortraitFastPath.Enabled && !PortraitFastPath.Patched)) &&
+                        string.Equals(name, "CustomNpcPortraits", StringComparison.Ordinal))
                     {
                         Type mainType = asm.GetType("CustomNpcPortraits.Main", throwOnError: false);
                         if (mainType != null) TryAttachCustomNpcPortraits(mainType);
@@ -188,7 +191,10 @@ namespace PerformanceImprove.LoadCleanup
 
         private static bool TryAttachCustomNpcPortraits(Type mainType)
         {
-            if (mainType == null || CnpPatched || harmony == null) return false;
+            if (mainType == null || harmony == null) return false;
+            if (PortraitFastPath.Enabled && !PortraitFastPath.TryAttach(mainType) && PortraitFastPath.LastError != null)
+                entry?.Logger?.Log("CustomNpcPortraits fast path unavailable: " + PortraitFastPath.LastError.Message);
+            if (CnpPatched) return false;
 
             Type bpPatchType = mainType.GetNestedType("BlueprintsCache_Patch", BindingFlags.Public | BindingFlags.NonPublic);
             MethodInfo popUnitNames = bpPatchType?.GetMethod("popUnitNames", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static, null, Type.EmptyTypes, null);

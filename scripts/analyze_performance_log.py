@@ -194,6 +194,89 @@ def frame_table(frames):
     return out
 
 
+def measured(value):
+    return type(value) in (int, float) and 0 <= value < 2**63
+
+
+def cell(value):
+    if value is None or value == "":
+        return "—"
+    return " ".join(str(value).splitlines()).replace("|", r"\|")
+
+
+def stall_table(stalls):
+    valid = [s for s in stalls if measured(s.get("ms")) and s["ms"] >= 100]
+    if not valid:
+        return []
+    out = ["### 卡顿明细（stall）", "",
+           f"记录到 {len(valid)} 帧耗时至少 100 ms。按耗时列出最慢的 20 帧，事件同时发生不能证明因果关系。", "",
+           "| 秒 | 段 | 场景 | 帧时 ms | 区域 | 加载阶段 | GC0 | 恢复视图 | 补等级 | UI 更新 | 最慢调用 | 耗时 ms |",
+           "|---:|---:|---|---:|---|---|---:|---:|---:|---:|---|---:|"]
+    for row in sorted(valid, key=lambda s: -s["ms"])[:20]:
+        peak = row.get("peak")
+        elapsed = fmt_ms(row["peak_ms"]) if peak and measured(row.get("peak_ms")) else None
+        fields = [row.get("t"), row.get("segment"), cell(row.get("bucket")).lower(), fmt_ms(row["ms"]),
+                  row.get("area"), row.get("stage"), row.get("gc0_delta"), row.get("views"), row.get("levels"),
+                  row.get("ui_updates"), peak, elapsed]
+        out.append("| " + " | ".join(map(cell, fields)) + " |")
+    return out + [""]
+
+
+def visit_table(memories):
+    last = {}
+    rows = []
+    for row in memories:
+        area = row.get("area")
+        if row.get("reason") != "visit" or not isinstance(area, str) or area in ("", "none", "unavailable"):
+            continue
+        cells = [cell(row.get("t")), cell(area)]
+        for key in ("private_bytes", "unity_reserved", "mono_heap"):
+            value = row.get(key)
+            if not measured(value) or value < (1 << 20):
+                cells.extend(["—", "—"])
+                continue
+            current = int(value) >> 20
+            previous = last.get((area, key))
+            cells.extend([str(current), f"{current - previous:+d}" if previous is not None else "—"])
+            last[area, key] = current
+        if any(value != "—" for value in cells[2::2]):
+            rows.append("| " + " | ".join(cells) + " |")
+    if not rows:
+        return []
+    return ["### 重访区域的内存变化（MiB）", "", "各项分别与本会话同一区域上一次有效读数比较。缺失读数或首次对照显示「—」。", "",
+            "| 秒 | 区域 | 进程私有 | 变化 | Unity 保留 | 变化 | Mono 堆 | 变化 |",
+            "|---:|---|---:|---:|---:|---:|---:|---:|", *rows, ""]
+
+
+def mod_tables(records):
+    startup, runtime = {}, {}
+    for row in records:
+        name = row.get("id")
+        if not isinstance(name, str) or not name.strip():
+            continue
+        # Independent cumulative snapshots can be interleaved for the same mod.
+        if measured(row.get("load_ms")):
+            startup[name] = row["load_ms"]
+        if (type(row.get("calls")) is int and 0 < row["calls"] < 2**63
+                and measured(row.get("total_ms")) and measured(row.get("max_ms")) and row["max_ms"] <= row["total_ms"]):
+            runtime[name] = row
+    out = []
+    if runtime:
+        out.extend(["### Mod 运行回调耗时（mod_time）", "",
+                    "每个 Mod 取最后一次有效累计值。仅统计 UMM 的 Update、LateUpdate 和 FixedUpdate 回调。", "",
+                    "| Mod | 次数 | 合计 ms | 单次均值 ms | 单次最大 ms |", "|---|---:|---:|---:|---:|"])
+        for name, row in sorted(runtime.items(), key=lambda pair: -pair[1]["total_ms"]):
+            out.append(f"| {cell(name)} | {row['calls']} | {fmt_ms(row['total_ms'])} | "
+                       f"{row['total_ms'] / row['calls']:.3f} | {fmt_ms(row['max_ms'])} |")
+        out.append("")
+    if startup:
+        out.extend(["### Mod 启动耗时（mod_time）", "", "| Mod | 加载 ms |", "|---|---:|"])
+        for name, elapsed in sorted(startup.items(), key=lambda pair: -pair[1]):
+            out.append(f"| {cell(name)} | {fmt_ms(elapsed)} |")
+        out.append("")
+    return out
+
+
 def summarize(path: Path, records, bad_lines) -> list[str]:
     out = []
     sessions = [r for r in records if r.get("k") == "session"]
@@ -214,6 +297,8 @@ def summarize(path: Path, records, bad_lines) -> list[str]:
     probes = [r for r in records if r.get("k") == "probes"]
     frames = [r for r in records if r.get("k") == "frames"]
     probe_bakes = [r for r in records if r.get("k") == "probe_bake"]
+    stalls = stall_table(r for r in records if r.get("k") == "stall")
+    mods_report = mod_tables(r for r in records if r.get("k") == "mod_time")
 
     out.append(f"## {path.name}")
     out.append("")
@@ -222,6 +307,8 @@ def summarize(path: Path, records, bad_lines) -> list[str]:
     for session in sessions[:1]:
         if session.get("lightweight") is True:
             out.append("- 轻量诊断已开启，未采集逐方法、法术书和反射探针计时。")
+        if "mod_timings" in session:
+            out.append(f"- 开始诊断时 Mod 耗时统计{'已开启' if session['mod_timings'] else '已关闭'}。")
         out.append(f"- 版本：PerformanceImprove {session.get('version')}；游戏 {session.get('game_version')}；Unity {session.get('unity_version')}")
         out.append(f"- 系统：{session.get('os')}；CPU {session.get('cpu_count')} 核；内存 {session.get('system_memory_mb')} MB")
         out.append(f"- Assembly-CSharp SHA256：`{session.get('assembly_sha256')}`")
@@ -250,6 +337,9 @@ def summarize(path: Path, records, bad_lines) -> list[str]:
             out.extend([f"- 已跳过 {len(frames) - len(usable)} 个帧数、时长或统计值无效的窗口。", ""])
         if usable:
             out.extend(frame_table(usable))
+
+    out.extend(stalls)
+    out.extend(mods_report)
 
     if probe_bakes:
         out.append("### 反射探针烘焙（probe_bake）")
@@ -337,23 +427,26 @@ def summarize(path: Path, records, bad_lines) -> list[str]:
         out.append("")
 
     if memories:
-        private = [float(m.get("private_bytes") or 0) for m in memories if float(m.get("private_bytes") or 0) > 0]
         out.append("### 内存")
         out.append("")
-        if private:
-            gib = [v / (1024 ** 3) for v in private]
-            out.append(f"- 进程私有内存（Mod 内采样）：{len(gib)} 个样本；首 {gib[0]:.2f} GiB；末 {gib[-1]:.2f} GiB；峰值 {max(gib):.2f} GiB")
-        else:
-            out.append("- 进程私有/工作集读数为 0：Mono 下 `Process` 这两个属性不可用（已知限制），下面是 Unity/Mono 口径。")
-            for key, label in (("mono_used", "Mono 已用"), ("mono_heap", "Mono 堆"), ("unity_allocated", "Unity 已分配"), ("unity_reserved", "Unity 已保留")):
-                values = [float(m.get(key) or 0) / (1024 ** 3) for m in memories if float(m.get(key) or 0) > 0]
-                if values:
-                    out.append(f"- {label}：首 {values[0]:.2f} GiB；末 {values[-1]:.2f} GiB；峰值 {max(values):.2f} GiB")
+        for key, label in (("private_bytes", "进程私有内存"), ("working_set_bytes", "工作集"),
+                           ("unity_reserved", "Unity 已保留"), ("unity_allocated", "Unity 已分配"),
+                           ("mono_heap", "Mono 堆"), ("mono_used", "Mono 已用")):
+            values = [m[key] / (1024 ** 3) for m in memories if measured(m.get(key)) and m[key] > 0]
+            if not values:
+                out.append(f"- {label}无有效读数")
+                continue
+            final = memories[-1].get(key)
+            missing = "，末次缺失" if not measured(final) or final == 0 else ""
+            out.append(f"- {label}有效样本 {len(values)}/{len(memories)}，首次 {values[0]:.2f} GiB，"
+                       f"最近有效 {values[-1]:.2f} GiB，峰值 {max(values):.2f} GiB{missing}")
         gc_first, gc_last = memories[0], memories[-1]
         out.append(f"- GC 计数：gen0 {gc_first.get('gc0')}→{gc_last.get('gc0')}；gen1 {gc_first.get('gc1')}→{gc_last.get('gc1')}；gen2 {gc_first.get('gc2')}→{gc_last.get('gc2')}")
         out.append("")
 
-    if not copies and not timings and not loadings and not frames and not probe_bakes:
+        out.extend(visit_table(memories))
+
+    if not any((copies, timings, loadings, frames, probe_bakes, stalls, mods_report, memories)):
         out.append("- 没有计时记录：确认诊断开关是打开的，并且这次会话确实做过升级/开卡/进城/跑图操作。")
     return out
 
@@ -390,6 +483,12 @@ def build_ab_comparison(parsed_logs, incomplete=False) -> list[str]:
             if profile.setdefault(key, value) != value:
                 issues.append(f"{path.name} 的 `{key}` 与其他会话不一致")
 
+        # Old sessions predate the optional UMM timer. Compare them with each other as before.
+        ranked = session.get("mod_timings")
+        if ("mod_timings" in session and type(ranked) is not bool) or profile.setdefault("mod_timings", ranked) is not ranked:
+            issues.append(f"{path.name} 的 Mod 耗时统计状态无效或与其他会话不同")
+        if any(r.get("k") == "segment" and r.get("mod_timings") is not ranked for r in records):
+            issues.append(f"{path.name} 的分段与会话 Mod 耗时统计状态不一致")
         inc, ns = session.get("gc_incremental"), session.get("gc_slice_ns")
         if type(inc) is not bool or type(ns) is not int or ns < 0 or (inc and ns == 0):
             issues.append(f"{path.name} 的 GC 状态或切片无效")
@@ -498,6 +597,45 @@ def run_selftest() -> int:
     assert "反射探针烘焙（probe_bake）" in off_report
     assert "DrezenCapital_Outdoor_Light" in off_report
 
+    mb = 1 << 20
+    visit = {"k": "memory", "t": 5, "reason": "visit", "area": "城门", "private_bytes": 30 * mb,
+             "unity_reserved": 18 * mb, "mono_heap": 12 * mb}
+    runtime = {"k": "mod_time", "t": 10, "id": "Sample", "calls": 3, "total_ms": 12, "max_ms": 6}
+    events = [
+        {"k": "stall", "t": 4, "segment": 2, "bucket": "Loading", "ms": 250, "gc0_delta": 1,
+         "stage": "Scene", "area": "场景|甲", "views": 2, "levels": 3, "ui_updates": 5, "peak": "VM.Refresh", "peak_ms": 42},
+        {"k": "stall", "t": 7, "bucket": "Ingame", "ms": 102, "peak": None, "peak_ms": 0},
+        {"k": "stall", "ms": float("nan")}, {"k": "stall", "ms": "bad"},
+        visit, dict(visit, t=10, reason="periodic", private_bytes=100 * mb),
+        dict(visit, t=15, area="别处", unity_reserved=9 * mb),
+        dict(visit, t=20, private_bytes=0), dict(visit, t=21, private_bytes="bad"),
+        dict(visit, t=25, private_bytes=32 * mb, unity_reserved=15 * mb),
+        runtime, {"k": "mod_time", "id": "Sample", "load_ms": 123},
+        dict(runtime, t=20, calls=7, total_ms=21), {"k": "mod_time", "id": "Sample", "load_ms": 105},
+        dict(runtime, id="Other", calls=1, total_ms=80, max_ms=80), dict(runtime, total_ms=float("inf")),
+        dict(runtime, id=[], total_ms=-1),
+    ]
+    report = "\n".join(summarize(Path("events.jsonl"), events, 0))
+    assert "卡顿明细（stall）" in report and "VM.Refresh" in report and r"场景\|甲" in report
+    assert "城门 | 32 | +2 | 15 | -3 | 12 | +0 |" in report
+    no_process = dict(visit, private_bytes=0, working_set_bytes=0)
+    partial = [no_process, dict(no_process, t=15, unity_reserved=16 * mb, mono_heap=13 * mb)]
+    report_missing = "\n".join(summarize(Path("mono.jsonl"), partial, 0))
+    assert "进程私有内存无有效读数" in report_missing and "工作集无有效读数" in report_missing
+    assert "城门 | — | — | 18 | — | 12 | — |" in report_missing
+    assert "城门 | — | — | 16 | -2 | 13 | +1 |" in report_missing
+    assert "Unity 已保留" in report_missing and "Mono 堆" in report_missing
+    partial.extend([dict(visit, t=25, working_set_bytes=56 * mb, unity_reserved=0),
+                    dict(no_process, t=35, working_set_bytes=58 * mb, mono_heap=0)])
+    mixed_memory = "\n".join(summarize(Path("partial.jsonl"), partial, 0))
+    assert "城门 | 30 | — | — | — | 12 | -1 |" in mixed_memory
+    assert "城门 | — | — | 18 | +2 | — | — |" in mixed_memory
+    assert "进程私有内存有效样本 1/4" in mixed_memory and "工作集有效样本 2/4" in mixed_memory
+    assert "末次缺失" in mixed_memory and "Unity 已保留有效样本 3/4" in mixed_memory
+    assert report.count("| Sample |") == 2 and "| Sample | 7 | 21.0 | 3.000 | 6.0 |" in report
+    assert "| Sample | 105.0 |" in report and report.index("| Other |") < report.index("| Sample | 7 |")
+    assert "没有计时记录" not in report and "卡顿明细" not in off_report
+
     def compare(*logs):
         return "\n".join(build_ab_comparison([(Path(f"{i}.jsonl"), rows) for i, rows in enumerate(logs)]))
 
@@ -512,6 +650,14 @@ def run_selftest() -> int:
     on_recs[0].update(lightweight=False, mods="FontMod@1; PerformanceImprove@0.6.0")
     ab = compare(off_recs, on_recs)
     assert ab.count("PASS") == 3 and "≥250ms/min" in ab and "≥50ms耗时" in ab and "两轮" not in ab
+    assert compare(off_recs + events, on_recs) == ab
+    ranked_off = [dict(off_recs[0], mod_timings=True), off_recs[1]]
+    ranked_on = [dict(on_recs[0], mod_timings=True), on_recs[1]]
+    assert compare(ranked_off, ranked_on).count("PASS") == 3
+    rejected(ranked_off, [dict(on_recs[0], mod_timings=False), on_recs[1]])
+    rejected(ranked_off, ranked_on + [{"k": "segment", "skip_known_readd": False, "mod_timings": False}])
+    split_events = "\n".join(summarize(Path("events.jsonl"), off_recs + events + on_recs + [runtime, visit], 0))
+    assert "| Sample | 3 | 12.0 |" in split_events and split_events.count("城门 | 30 | — |") == 2
     for key, value in (("version", "0.7.0"), ("game_version", "other"), ("unity_version", "other"),
                        ("assembly_sha256", "different"), ("mods", "FontMod@2; PerformanceImprove@0.6.0"),
                        ("lightweight", True), ("skip_known_readd", True), ("sample_seconds", 60),

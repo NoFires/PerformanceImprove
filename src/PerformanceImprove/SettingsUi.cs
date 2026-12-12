@@ -8,7 +8,7 @@ using NpcViews = WrathDeferredNpcViews.Main;
 
 namespace PerformanceImprove
 {
-    internal static class SettingsUi
+    internal static partial class SettingsUi
     {
         private static bool expandLoading = true;
         private static bool expandNpc = true;
@@ -42,6 +42,8 @@ namespace PerformanceImprove
             bool zh = L10n.CurrentIsChinese(config);
 
             DrawHeader(config, currentLang, zh);
+            DrawProfiles(config, zh);
+            DrawRanking(config, features, diagnostics, zh);
             if (diagnostics?.Active == true)
             {
                 GUILayout.Space(4f);
@@ -78,6 +80,7 @@ namespace PerformanceImprove
                 }
                 if (GUILayout.Button(L10n.Get("frames.next", zh), GUILayout.ExpandWidth(false)))
                     diagnostics.NextSegment();
+                DrawActivity(diagnostics.Activity, zh);
                 if (diagnostics.LimitReached)
                     GUILayout.Label(diagnostics.WriteError ?? L10n.Get("sec.adv.diagnostics.limit", zh), errorStyle);
             }
@@ -226,6 +229,7 @@ namespace PerformanceImprove
                 if (skipSaveGc != config.SkipSaveGc)
                     ApplyLoadToggle(ref config.SkipSaveGc, skipSaveGc, v => LoadFeature.ConfigureSkipSaveGc(v), syncLoadSlot);
                 GUILayout.Label(L10n.Format("sec.loading.save_gc.hint", zh, LoadFeature.SkippedSaveGcs), hintStyle);
+                DrawAssets(config, zh, syncLoadSlot);
 
                 GUILayout.Space(2f);
                 GUILayout.Label(
@@ -342,6 +346,7 @@ namespace PerformanceImprove
                     GUILayout.Label(L10n.Get("sec.npc.lazy_levelup.unavailable", zh), errorStyle);
                 else if (LoadCleanup.LazyPlaceholderLevelUp.LivingSuspended)
                     GUILayout.Label(L10n.Get("sec.npc.lazy_levelup.suspended", zh), errorStyle);
+                DrawNpcDetails(config, zh);
 
                 if (config.LazyPlaceholderLevelUp ||
                     LoadFeature.DeferredPlaceholderUnits > 0 ||
@@ -462,6 +467,8 @@ namespace PerformanceImprove
                 }
 
                 GUILayout.Space(4f);
+                GUILayout.Label(L10n.Format("runtime.cache", zh, LoadCleanup.FastFontRendering.PendingGlyphs,
+                    SpellbookCopy.IndexHits, FastProgression.ReusedRows), statusStyle);
                 GcTuning.Main.DrawGui(config, zh, hintStyle, statusStyle);
                 GUILayout.Space(4f);
 

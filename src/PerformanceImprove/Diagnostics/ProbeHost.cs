@@ -109,6 +109,12 @@ namespace PerformanceImprove.Diagnostics
         }
 
         internal FrameAggregator Frames { get; private set; } = new FrameAggregator();
+        internal ActivityMonitor Activity { get; private set; } = new ActivityMonitor();
+        private string currentStage;
+        private int mainThread;
+        private MethodBase peakMethod;
+        private double peakMs;
+        private double nextRanking;
         internal bool Lightweight { get; set; }
         private readonly Dictionary<int, ProbeBakeSession> activeProbeBakes = new Dictionary<int, ProbeBakeSession>();
         private int lastGc0 = -1;
@@ -161,6 +167,11 @@ namespace PerformanceImprove.Diagnostics
                 harmony = new Harmony(HarmonyId);
                 process = Process.GetCurrentProcess();
                 Frames = new FrameAggregator();
+                Activity = new ActivityMonitor(WrathDeferredNpcViews.Main.RestoredViews, LoadCleanup.LazyPlaceholderLevelUp.MaterializedUnits);
+                mainThread = Environment.CurrentManagedThreadId;
+                peakMethod = null;
+                peakMs = 0;
+                currentStage = null;
                 loadingProcessType = AccessTools.TypeByName("Kingmaker.EntitySystem.Persistence.LoadingProcess");
                 loadingInstanceField = loadingProcessType == null ? null : AccessTools.Field(loadingProcessType, "s_Instance");
                 lastGc0 = GC.CollectionCount(0);
@@ -170,6 +181,7 @@ namespace PerformanceImprove.Diagnostics
                 if (sink.Bytes == 0 && sink.Failure != null) throw new IOException("Diagnostics log unavailable", sink.Failure);
                 enabled = true;
                 nextSample = 0;
+                nextRanking = 5;
                 return true;
             }
             catch (Exception ex)
@@ -190,6 +202,7 @@ namespace PerformanceImprove.Diagnostics
             try
             {
                 EmitFrames(clock.Elapsed.TotalSeconds, force: true);
+                FlushRanking();
                 FlushTimings();
                 sink?.Flush();
             }
@@ -230,18 +243,39 @@ namespace PerformanceImprove.Diagnostics
             int gcDelta = lastGc0 < 0 ? 0 : Math.Max(0, gcNow - lastGc0);
             lastGc0 = gcNow;
 
-            FrameBucket bucket = IsLoadingNow()
-                ? FrameBucket.Loading
-                : (IsAreaLoaded() ? FrameBucket.Ingame : FrameBucket.Menu);
+            bool loading = IsLoadingNow();
+            object area = loading ? null : LoadedArea();
+            FrameBucket bucket = loading ? FrameBucket.Loading : (area != null ? FrameBucket.Ingame : FrameBucket.Menu);
             Frames.Add(now, frameMs, gcDelta, bucket);
+            if (frameMs >= 100 && peakMethod != null)
+                Activity.RecordCall(peakMethod.DeclaringType?.Name + "." + peakMethod.Name, peakMs);
+            peakMs = 0;
+            peakMethod = null;
+            if (Activity.Frame(now, frameMs, bucket, gcDelta, WrathDeferredNpcViews.Main.RestoredViews,
+                LoadCleanup.LazyPlaceholderLevelUp.MaterializedUnits, currentStage) && !LimitReached)
+            {
+                var stall = Activity.Recent[0];
+                sink.Write(now, "stall", "segment", Frames.Segment, "bucket", bucket.ToString(), "ms", frameMs,
+                    "gc0_delta", gcDelta, "stage", stall.Stage, "views", stall.Views, "levels", stall.Levels,
+                    "ui_updates", stall.UiUpdates, "peak", stall.Slowest, "peak_ms", stall.PeakMs, "area", Area());
+            }
+            if (bucket != FrameBucket.Loading) currentStage = null;
+            if (Activity.ReadyForVisit(now, bucket, area)) EmitMemory("visit");
             if (LimitReached) return;
             EmitFrames(now, force: false);
 
             if (now < nextSample) return;
             nextSample = now + sampleSeconds;
+            if (now >= nextRanking)
+            {
+                FlushRanking();
+                nextRanking = now + 60;
+            }
             FlushTimings();
             EmitMemory("periodic");
         }
+
+        internal void FlushRanking() => ModRanking.Emit(sink, clock.Elapsed.TotalSeconds);
 
         internal void NextSegment()
         {
@@ -250,7 +284,8 @@ namespace PerformanceImprove.Diagnostics
             EmitFrames(now, force: true);
             FlushTimings();
             Frames.NextSegment();
-            sink?.Write(now, "segment", "segment", Frames.Segment, "area", Area(), "skip_known_readd", skipKnownReadd);
+            sink?.Write(now, "segment", "segment", Frames.Segment, "area", Area(), "skip_known_readd", skipKnownReadd,
+                "mod_timings", ModRanking.Active);
             if (process != null && !LimitReached) EmitMemory("segment");
         }
 
@@ -267,15 +302,16 @@ namespace PerformanceImprove.Diagnostics
             }
         }
 
-        private bool IsAreaLoaded()
+        private object LoadedArea()
         {
             try
             {
-                return Kingmaker.Game.HasInstance && Kingmaker.Game.Instance.CurrentlyLoadedArea != null;
+                if (!Kingmaker.Game.HasInstance || Kingmaker.Game.Instance.CurrentlyLoadedArea == null) return null;
+                return Kingmaker.Game.Instance.LoadedAreaState;
             }
             catch
             {
-                return false;
+                return null;
             }
         }
 
@@ -313,6 +349,7 @@ namespace PerformanceImprove.Diagnostics
                 "assembly_sha256", assemblyHash,
                 "sample_seconds", sampleSeconds,
                 "lightweight", Lightweight,
+                "mod_timings", ModRanking.Active,
                 "skip_known_readd", skipKnownReadd,
                 "gc_incremental", GcTuning.Main.RuntimeIsIncremental,
                 "gc_slice_ns", unchecked((long)GcTuning.Main.RuntimeSliceNs),
@@ -387,6 +424,7 @@ namespace PerformanceImprove.Diagnostics
         private void WriteLoading(string kind, object stage, double milliseconds, Exception error)
         {
             if (sink == null) return;
+            currentStage = stage?.GetType().Name;
             sink.Write(clock.Elapsed.TotalSeconds, kind,
                 "stage", stage?.GetType().FullName,
                 "ms", milliseconds,
@@ -399,9 +437,12 @@ namespace PerformanceImprove.Diagnostics
             if (sink == null) return;
             try
             {
-                process?.Refresh();
-                long privateBytes = 0, workingSet = 0;
-                try { privateBytes = process?.PrivateMemorySize64 ?? 0; workingSet = process?.WorkingSet64 ?? 0; } catch { }
+                ProcessMemory.Read(process, out long privateBytes, out long workingSet);
+                string area = Area();
+                long reserved = Profiler.GetTotalReservedMemoryLong();
+                long mono = Profiler.GetMonoHeapSizeLong();
+                if (reason == "visit") Activity.Visit(area, privateBytes >> 20, reserved >> 20, mono >> 20);
+                if (LimitReached) return;
                 sink.Write(clock.Elapsed.TotalSeconds, "memory",
                     "reason", reason,
                     "private_bytes", privateBytes,
@@ -410,10 +451,10 @@ namespace PerformanceImprove.Diagnostics
                     "gc1", GC.CollectionCount(1),
                     "gc2", GC.CollectionCount(2),
                     "unity_allocated", Profiler.GetTotalAllocatedMemoryLong(),
-                    "unity_reserved", Profiler.GetTotalReservedMemoryLong(),
+                    "unity_reserved", reserved,
                     "mono_used", Profiler.GetMonoUsedSizeLong(),
-                    "mono_heap", Profiler.GetMonoHeapSizeLong(),
-                    "area", Area());
+                    "mono_heap", mono,
+                    "area", area);
             }
             catch { }
         }
@@ -430,6 +471,13 @@ namespace PerformanceImprove.Diagnostics
 
         private void Record(MethodBase method, double milliseconds, bool failed)
         {
+            if (Environment.CurrentManagedThreadId == mainThread)
+            {
+                if (milliseconds > peakMs) { peakMethod = method; peakMs = milliseconds; }
+                if (method.Name == "RefreshData" || method.Name == "UpdatePreview" ||
+                    method.Name == "CreateFeaturesList" || method.Name == "TooltipDataChanged")
+                    Activity.UiUpdates++;
+            }
             lock (gate)
             {
                 if (!timings.TryGetValue(method, out TimingAggregate value))

@@ -1,13 +1,13 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.Linq;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using HarmonyLib;
 using Kingmaker.Blueprints.Classes;
+using Owlcat.Runtime.UI.MVVM;
 using TMPro;
 using UnityEngine;
 using UnityModManagerNet;
@@ -35,6 +35,7 @@ namespace PerformanceImprove.LoadCleanup
         internal const int DynamicAtlasPadding = 4;
         internal const int DynamicAtlasSize = 2048;
         internal const int MaxPrewarmBatchSize = 1800;
+        private const int GlyphsPerFrame = 24;
         internal const int MinBatchGlyphThreshold = 2;
 
         private const string CommonUiPunctuation = "，。、：；！？（）【】《》“”‘’—…·+-×÷%「」『』";
@@ -51,6 +52,19 @@ namespace PerformanceImprove.LoadCleanup
             new ConditionalWeakTable<object, MapperCache>();
         private static readonly List<WeakReference<TMP_FontAsset>> ActiveDynamicFonts =
             new List<WeakReference<TMP_FontAsset>>();
+
+        private sealed class PrewarmJob
+        {
+            internal WeakReference<BaseDisposable> Page;
+            internal List<WeakReference<TMP_FontAsset>> Fonts;
+            internal uint[] Glyphs;
+            internal int FontIndex;
+            internal int Offset;
+            internal int Pending => (Fonts.Count - FontIndex) * Glyphs.Length - Offset;
+        }
+
+        private static PrewarmJob prewarm;
+        internal static int PendingGlyphs => prewarm?.Pending ?? 0;
 
         [ThreadStatic] private static bool batchingGlyphs;
         [ThreadStatic] private static List<uint> scratchBatch;
@@ -378,6 +392,7 @@ namespace PerformanceImprove.LoadCleanup
 
         private static void ReleaseCaches()
         {
+            prewarm = null;
             MapperCaches = new ConditionalWeakTable<object, MapperCache>();
             scratchBatch = null;
             scratchSeen = null;
@@ -556,9 +571,7 @@ namespace PerformanceImprove.LoadCleanup
                 batchingGlyphs = true;
                 try
                 {
-                    target.TryAddCharacters(batch.ToArray(), out uint[] missingOut, includeFontFeatures: false);
-                    int missingCount = missingOut?.Length ?? 0;
-                    int added = Math.Max(0, batch.Count - missingCount);
+                    int added = UploadGlyphs(target, batch.ToArray());
                     Interlocked.Increment(ref BatchedGlyphCalls);
                     if (added > 0)
                         Interlocked.Add(ref BatchedGlyphCount, added);
@@ -651,139 +664,95 @@ namespace PerformanceImprove.LoadCleanup
 
         private static void CreateClassListSelectorPostfix(object __instance)
         {
-            if (!Enabled || !RuntimeOn || batchingGlyphs || __instance == null ||
+            if (!Enabled || !RuntimeOn || batchingGlyphs || !(__instance is BaseDisposable page) || page.IsDisposed ||
                 classPhaseClassesField == null || classItemDisplayNameField == null || classItemClassField == null)
+                return;
+
+            prewarm = null;
+            try
             {
+                if (!(classPhaseClassesField.GetValue(page) is IList items) || items.Count == 0) return;
+                var targets = SnapshotCandidateDynamicFonts();
+                if (targets.Count == 0) return;
+
+                // Read localized names once for all fonts. Visible rows lead the optional archetypes.
+                var glyphs = new List<uint>(512);
+                var seen = new HashSet<uint>();
+                void Collect(string text) => CollectMissingUnicodesCore(text, true, FontStyles.Normal,
+                    null, null, null, null, glyphs, seen, MaxPrewarmBatchSize);
+                for (int i = 0; i < items.Count && glyphs.Count < MaxPrewarmBatchSize; i++)
+                    if (items[i] != null) Collect(classItemDisplayNameField.GetValue(items[i]) as string);
+                for (int i = 0; i < items.Count && glyphs.Count < MaxPrewarmBatchSize; i++)
+                {
+                    if (items[i] == null || !(classItemClassField.GetValue(items[i]) is BlueprintCharacterClass cls)) continue;
+                    Collect(cls.Name);
+                    var archetypes = cls.AvailableArchetypes;
+                    for (int a = 0; a < archetypes.Length && glyphs.Count < MaxPrewarmBatchSize; a++)
+                        if (archetypes[a] != null && !archetypes[a].HiddenInUI) Collect(archetypes[a].Name);
+                }
+                Collect(CommonUiPunctuation);
+                for (uint ch = 32; ch <= 126 && glyphs.Count < MaxPrewarmBatchSize; ch++)
+                    if (seen.Add(ch)) glyphs.Add(ch);
+
+                prewarm = new PrewarmJob
+                {
+                    Page = new WeakReference<BaseDisposable>(page),
+                    Fonts = targets.ConvertAll(font => new WeakReference<TMP_FontAsset>(font)),
+                    Glyphs = glyphs.ToArray()
+                };
+            }
+            catch (Exception ex) { RecordFault("CreateClassListSelectorPrewarm", ex); }
+        }
+
+        private static bool TryGetFontTables(TMP_FontAsset target, out Dictionary<uint, TMP_Character> lookup,
+            out HashSet<uint> missing)
+        {
+            lookup = IsDynamicFontWithSource(target) ? target.characterLookupTable : null;
+            missing = lookup == null ? null : missingUnicodesField?.GetValue(target) as HashSet<uint>;
+            return lookup != null;
+        }
+
+        private static int UploadGlyphs(TMP_FontAsset target, uint[] glyphs)
+        {
+            target.TryAddCharacters(glyphs, out uint[] missing, includeFontFeatures: false);
+            return Math.Max(0, glyphs.Length - (missing?.Length ?? 0));
+        }
+
+        internal static void Tick()
+        {
+            var job = prewarm;
+            if (job == null || batchingGlyphs) return;
+            if (!Enabled || !RuntimeOn || !job.Page.TryGetTarget(out var page) || page.IsDisposed)
+            {
+                prewarm = null;
                 return;
             }
 
             try
             {
-                List<TMP_FontAsset> targets = SnapshotCandidateDynamicFonts();
-                if (targets.Count == 0) return;
-
-                if (!(classPhaseClassesField.GetValue(__instance) is IList items) || items.Count == 0)
-                    return;
-
-                for (int t = 0; t < targets.Count; t++)
+                batchingGlyphs = true;
+                if (job.Fonts[job.FontIndex].TryGetTarget(out var target) && TryGetFontTables(target, out var lookup, out var missing))
                 {
-                    TMP_FontAsset target = targets[t];
-                    Dictionary<uint, TMP_Character> targetLookup = target.characterLookupTable;
-                    if (targetLookup == null) continue;
-                    HashSet<uint> missingSet = missingUnicodesField?.GetValue(target) as HashSet<uint>;
-
-                    EnsureScratchBuffers(out List<uint> batch, out HashSet<uint> seen);
-
-                    for (uint ch = 32u; ch <= 126u && batch.Count < MaxPrewarmBatchSize; ch++)
+                    var batch = scratchBatch ?? (scratchBatch = new List<uint>(128));
+                    batch.Clear();
+                    while (job.Offset < job.Glyphs.Length && batch.Count < GlyphsPerFrame)
                     {
-                        if (targetLookup.ContainsKey(ch)) continue;
-                        if (missingSet != null && missingSet.Contains(ch)) continue;
-                        if (seen.Add(ch)) batch.Add(ch);
+                        uint ch = job.Glyphs[job.Offset++];
+                        if (!lookup.ContainsKey(ch) && missing?.Contains(ch) != true) batch.Add(ch);
                     }
-
-                    CollectMissingUnicodesCore(
-                        CommonUiPunctuation,
-                        false,
-                        FontStyles.Normal,
-                        null,
-                        targetLookup,
-                        missingSet,
-                        null,
-                        batch,
-                        seen,
-                        MaxPrewarmBatchSize);
-
-                    for (int i = 0; i < items.Count && batch.Count < MaxPrewarmBatchSize; i++)
-                    {
-                        object item = items[i];
-                        if (item == null) continue;
-
-                        if (classItemDisplayNameField.GetValue(item) is string displayName)
-                        {
-                            CollectMissingUnicodesCore(
-                                displayName,
-                                true,
-                                FontStyles.Normal,
-                                null,
-                                targetLookup,
-                                missingSet,
-                                null,
-                                batch,
-                                seen,
-                                MaxPrewarmBatchSize);
-                        }
-
-                        if (batch.Count >= MaxPrewarmBatchSize) break;
-
-                        if (classItemClassField.GetValue(item) is BlueprintCharacterClass cls)
-                        {
-                            CollectMissingUnicodesCore(
-                                cls.Name,
-                                true,
-                                FontStyles.Normal,
-                                null,
-                                targetLookup,
-                                missingSet,
-                                null,
-                                batch,
-                                seen,
-                                MaxPrewarmBatchSize);
-
-                            var archetypes = cls.AvailableArchetypes;
-                            for (int a = 0; a < archetypes.Length && batch.Count < MaxPrewarmBatchSize; a++)
-                            {
-                                BlueprintArchetype arch = archetypes[a];
-                                if (arch == null || arch.HiddenInUI) continue;
-                                CollectMissingUnicodesCore(
-                                    arch.Name,
-                                    true,
-                                    FontStyles.Normal,
-                                    null,
-                                    targetLookup,
-                                    missingSet,
-                                    null,
-                                    batch,
-                                    seen,
-                                    MaxPrewarmBatchSize);
-                            }
-                        }
-                    }
-
-                    if (batch.Count == 0)
-                    {
-                        seen.Clear();
-                        continue;
-                    }
-
-                    var sw = Stopwatch.StartNew();
-                    batchingGlyphs = true;
-                    try
-                    {
-                        target.TryAddCharacters(batch.ToArray(), out uint[] missingOut, includeFontFeatures: false);
-                        sw.Stop();
-                        int missingCount = missingOut?.Length ?? 0;
-                        int added = Math.Max(0, batch.Count - missingCount);
-                        if (added > 0)
-                        {
-                            Interlocked.Add(ref PrewarmedGlyphCount, added);
-                            entry?.Logger?.Log(
-                                "FastFontRendering: prewarmed " + added +
-                                " class/archetype glyphs for '" + target.name +
-                                "' in " + sw.ElapsedMilliseconds + " ms.");
-                        }
-                    }
-                    finally
-                    {
-                        batchingGlyphs = false;
-                        batch.Clear();
-                        seen.Clear();
-                    }
+                    if (batch.Count != 0)
+                        Interlocked.Add(ref PrewarmedGlyphCount, UploadGlyphs(target, batch.ToArray()));
+                    if (job.Offset < job.Glyphs.Length) return;
                 }
+                job.Offset = 0;
+                if (++job.FontIndex == job.Fonts.Count) prewarm = null;
             }
             catch (Exception ex)
             {
-                RecordFault("CreateClassListSelectorPrewarm", ex);
+                prewarm = null;
+                RecordFault("TickPrewarm", ex);
             }
+            finally { batchingGlyphs = false; }
         }
 
         private static void TryPatchFontMod()

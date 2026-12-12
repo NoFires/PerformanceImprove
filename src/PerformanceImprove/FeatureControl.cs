@@ -62,13 +62,30 @@ namespace PerformanceImprove
                 Spellbook?.Active == true || Progression?.Active == true || Diagnostics?.Active == true;
             return Enabled;
         }
-        internal bool Disable()
+        internal bool Disable(Func<bool> stopDispatcher = null)
         {
-            // NPC models need restoration before any ownership metadata or lifecycle hooks are dropped.
-            if (!Npc.Set(false) || !(Merchant?.Set(false) ?? true) || !(LoadCleanup?.Set(false) ?? true) || !Lifecycle.Set(false)) return false;
-            // Stop observation last so the teardown above is still recorded.
-            if (Spellbook?.Set(false) == false || Progression?.Set(false) == false || Diagnostics?.Set(false) == false) return false;
-            Enabled = false; return true;
+            // Restore models first and keep observing until teardown finishes.
+            var slots = new[] { Npc, Merchant, LoadCleanup, Lifecycle, Spellbook, Progression, Diagnostics };
+            int stopped = 0;
+            foreach (var slot in slots)
+            {
+                if (slot?.Active != true) continue;
+                if (!slot.Set(false)) return RollBack();
+                slots[stopped++] = slot;
+            }
+            if (stopDispatcher?.Invoke() == false) return RollBack();
+            Enabled = false;
+            return true;
+
+            bool RollBack()
+            {
+                // The new session header must see the restored spellbook patch.
+                bool reopenLog = stopped > 0 && slots[stopped - 1] == Diagnostics;
+                if (reopenLog) stopped--;
+                while (stopped > 0) slots[--stopped].Set(true);
+                if (reopenLog) Diagnostics.Set(true);
+                return false;
+            }
         }
         internal bool Unload()
         {

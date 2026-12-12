@@ -34,6 +34,68 @@ internal static class Program
         string dir = Path.Combine(Path.GetTempPath(), "pi-diag-" + Guid.NewGuid().ToString("N"));
         try
         {
+            var watch = new ActivityMonitor();
+            var firstArea = new object();
+            var nextArea = new object();
+            Check(!watch.ReadyForVisit(0, FrameBucket.Ingame, firstArea) &&
+                watch.ReadyForVisit(5, FrameBucket.Ingame, firstArea) &&
+                !watch.ReadyForVisit(6, FrameBucket.Loading, null) &&
+                !watch.ReadyForVisit(12, FrameBucket.Ingame, firstArea) &&
+                !watch.ReadyForVisit(13, FrameBucket.Ingame, nextArea) &&
+                watch.ReadyForVisit(18, FrameBucket.Ingame, nextArea),
+                "each loaded area must settle, while a save screen does not create another visit");
+            watch.RecordCall("UnitProgressionVM.RefreshData", 17);
+            watch.RecordCall("UnitHelper.Copy", 9);
+            Check(watch.Frame(1, 125, FrameBucket.Ingame, 1, 2, 3) && watch.Recent[0].Slowest == "UnitProgressionVM.RefreshData" &&
+                watch.Recent[0].Views == 2 && watch.Recent[0].Levels == 3, "stall captures frame activity and peak method");
+            Check(!watch.Frame(2, 99, FrameBucket.Ingame, 0, 5, 6) && watch.Frame(3, 100, FrameBucket.Menu, 0, 6, 8) &&
+                watch.Recent[0].Slowest == null && watch.Recent[0].Views == 1 && watch.Recent[0].Levels == 2,
+                "short frames reset peak method and NPC baselines");
+            long alloc = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < 100000; i++) watch.Frame(i, i % 5 == 0 ? 150 : 16, FrameBucket.Ingame, 0, i, i);
+            Check(GC.GetAllocatedBytesForCurrentThread() == alloc && watch.Recent.Count == 12, "bounded 100k frame tracking does not allocate");
+            watch.Visit("A", 128, 64, 32);
+            watch.Visit("B", 512, 256, 128);
+            watch.Visit("A", 160, 80, 42);
+            Check(watch.Visits[0].Previous && watch.Visits[0].PrivateDelta == 32 && watch.Visits[0].UnityDelta == 16 &&
+                watch.Visits[0].MonoDelta == 10, "memory compares the same area across intervening transitions");
+            Check(watch.Visit("A", 0, 85, 40) && watch.Visits[0].UnityDelta == 5 && watch.Visits[0].MonoDelta == -2,
+                "missing Mono process counters retain Unity and heap measurements");
+            Check(watch.Visit("A", 164, 0, 45) && watch.Visits[0].PrivateDelta == 4 && watch.Visits[0].MonoDelta == 5,
+                "recovered process memory compares with the last valid value for that area");
+            Check(watch.Visit("A", 170, 90, 0) && watch.Visits[0].UnityDelta == 5 &&
+                !watch.Visit("A", 0, 0, 0), "partial visits skip gaps independently and discard wholly missing readings");
+            var memoryValue = typeof(PerformanceImprove.SettingsUi).GetMethod("MemoryValue", BindingFlags.Static | BindingFlags.NonPublic);
+            string Display(long mb, object delta, bool previous) =>
+                (string)memoryValue.Invoke(null, new object[] { mb, delta, previous });
+            Check(Display(0, watch.Visits[0].MonoDelta, true) == "\u2014" &&
+                Display(90, watch.Visits[0].UnityDelta, true) == "90 (+5)", "memory rows distinguish missing values and real changes");
+            watch.Visit("C", 0, 42, 23);
+            watch.Visit("C", 301, 42, 23);
+            Check(Display(301, watch.Visits[0].PrivateDelta, true) == "301" &&
+                Display(42, watch.Visits[0].UnityDelta, true) == "42 (0)", "first process reading never implies growth from zero");
+            long privateBytes = 0, resident = 0;
+            ProcessMemory.FillMissing(PlatformID.Unix, ref privateBytes, ref resident);
+            Check(privateBytes == 0 && resident == 0, "non-Windows missing counters skip native fallback");
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT)
+            {
+                ProcessMemory.Read(null, out privateBytes, out resident);
+                Check(privateBytes > 0 && resident > 0, "current test process exposes Windows private usage and working set");
+                privateBytes = 12345;
+                resident = 0;
+                ProcessMemory.FillMissing(PlatformID.Win32NT, ref privateBytes, ref resident);
+                Check(privateBytes == 12345 && resident > 0, "native fallback preserves a valid private counter");
+                privateBytes = 0;
+                resident = 54321;
+                ProcessMemory.FillMissing(PlatformID.Win32NT, ref privateBytes, ref resident);
+                Check(privateBytes > 0 && resident == 54321, "native fallback preserves a valid working set");
+                var closed = System.Diagnostics.Process.GetCurrentProcess();
+                closed.Dispose();
+                ProcessMemory.Read(closed, out privateBytes, out resident);
+                Check(privateBytes > 0 && resident > 0, "unavailable managed process readings safely fall back");
+            }
+            for(int i = 0; i < 4000; i++) watch.Visit("A", 1024, 512, 256);
+            Check(watch.Visits.Count == 12 && !watch.Visit("none", 0, 0, 0), "memory history is bounded and ignores missing readings");
             string header = LogSink.Format(1.23456, "copy", "ms", 12.3456, "ok", true, "none", null, "text", "a\"b\\c\nd");
             Check(header.StartsWith("{\"t\":1.235,\"k\":\"copy\","), "record starts with elapsed time and kind");
             Check(header.Contains("\"ms\":12.346"), "timings render with invariant three-decimal format");

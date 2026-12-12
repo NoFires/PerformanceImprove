@@ -41,6 +41,7 @@ internal static class LoadGuardChecks
 
     internal static void VerifyAtlas(Action<bool, string> check)
     {
+        AssetChecks.Run(check);
         var harmony = new Harmony("checks.texture.burst");
         var service = new CharacterAtlasService();
         var requests = AccessTools.Field(typeof(CharacterAtlasService), "m_Requests");

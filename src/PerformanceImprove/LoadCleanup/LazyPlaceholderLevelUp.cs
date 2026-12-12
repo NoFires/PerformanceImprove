@@ -7,6 +7,7 @@ using System.Runtime.CompilerServices;
 using System.Threading;
 using HarmonyLib;
 using Kingmaker;
+using Kingmaker.AreaLogic.Cutscenes;
 using Kingmaker.Blueprints;
 using Kingmaker.Blueprints.Classes;
 using Kingmaker.Blueprints.Facts;
@@ -22,6 +23,7 @@ using Kingmaker.DialogSystem.Blueprints;
 using Kingmaker.ElementsSystem;
 using Kingmaker.EntitySystem;
 using Kingmaker.EntitySystem.Entities;
+using Kingmaker.EntitySystem.Persistence;
 using Kingmaker.EntitySystem.Persistence.JsonUtility;
 using Kingmaker.EntitySystem.Persistence.Versioning;
 using Kingmaker.EntitySystem.Stats;
@@ -42,6 +44,8 @@ using Kingmaker.UnitLogic.FactLogic;
 using Kingmaker.UnitLogic.Parts;
 using Kingmaker.View.MapObjects;
 using UnityModManagerNet;
+using NpcDiagnostics = WrathDeferredNpcViews.NpcDiagnostics;
+using NpcViews = WrathDeferredNpcViews.Main;
 
 namespace PerformanceImprove.LoadCleanup
 {
@@ -76,6 +80,7 @@ namespace PerformanceImprove.LoadCleanup
             internal bool HasVendorTable;
             internal bool IsNonHostileFaction;
             internal bool IsCivilian;
+            internal string Protection;
         }
 
         private sealed class DeferredState
@@ -84,6 +89,7 @@ namespace PerformanceImprove.LoadCleanup
             internal DeferReason Reason;
             internal ModifiableValue.Modifier TempHpModifier;
             internal bool Materialized;
+            internal bool Queued;
         }
 
         [ThreadStatic]
@@ -129,7 +135,11 @@ namespace PerformanceImprove.LoadCleanup
         private static readonly List<WeakReference<UnitEntityData>> tracked =
             new List<WeakReference<UnitEntityData>>();
         private static readonly object trackingLock = new object();
+        private static readonly Queue<WeakReference<UnitEntityData>> budget = new Queue<WeakReference<UnitEntityData>>();
+        private static double nextBudget;
         private static int activeDeferredCount;
+        internal static int PendingLevels => Volatile.Read(ref activeDeferredCount);
+        internal static long BudgetedLevels { get; private set; }
         internal static bool LivingSuspended { get; private set; }
 
         internal static bool Enabled = false;
@@ -479,6 +489,8 @@ namespace PerformanceImprove.LoadCleanup
                 harmony.Patch(resurrect3, prefix: new HarmonyMethod(typeof(LazyPlaceholderLevelUp), nameof(ResurrectPrefix)));
                 harmony.Patch(resurrectFull, prefix: new HarmonyMethod(typeof(LazyPlaceholderLevelUp), nameof(ResurrectPrefix)));
                 harmony.Patch(startDialog, prefix: new HarmonyMethod(typeof(LazyPlaceholderLevelUp), nameof(StartDialogPrefix)));
+                harmony.Patch(AccessTools.DeclaredMethod(typeof(CutsceneControlledUnit), "MarkUnit", new[] { typeof(UnitEntityData), typeof(CutscenePlayerView) }),
+                    prefix: new HarmonyMethod(typeof(LazyPlaceholderLevelUp), nameof(ActorPrefix)));
                 harmony.Patch(inspectCtor, prefix: new HarmonyMethod(typeof(LazyPlaceholderLevelUp), nameof(InspectUnitPrefix)));
                 harmony.Patch(forceReveal, prefix: new HarmonyMethod(typeof(LazyPlaceholderLevelUp), nameof(InspectUnitPrefix)));
                 harmony.Patch(tryKnowledge, prefix: new HarmonyMethod(typeof(LazyPlaceholderLevelUp), nameof(InspectUnitPrefix)));
@@ -487,6 +499,7 @@ namespace PerformanceImprove.LoadCleanup
                 harmony.Patch(disposeState, prefix: new HarmonyMethod(typeof(LazyPlaceholderLevelUp), nameof(DisposeStatePrefix)));
 
                 LivingSuspended = false;
+                NpcDiagnostics.AppendLevels = AppendPending;
                 installed = true;
                 entry?.Logger?.Log("Lazy placeholder level-up installed (enabled=" + Enabled + ").");
                 return true;
@@ -518,6 +531,7 @@ namespace PerformanceImprove.LoadCleanup
         {
             FlushAll("unload");
             ResetTracking();
+            NpcDiagnostics.AppendLevels = null;
             installed = false;
             try { harmony?.UnpatchAll(Owner); } catch { }
             harmony = null;
@@ -586,9 +600,11 @@ namespace PerformanceImprove.LoadCleanup
             }
         }
 
-        private static void BecomeUnitFinalizer(PlaceholderScope __state)
+        private static void BecomeUnitFinalizer(PlaceholderScope __state, UnitEntityData __result)
         {
             if (__state != null) scope = __state.Parent;
+            if (__state?.Protection != null && __result != null)
+                NpcDiagnostics.Record(__result, "level_protected", __state.Protection);
         }
 
         internal static bool MatchesPlaceholder(string id, BlueprintUnit blueprint, string unitId, BlueprintUnit original) =>
@@ -644,7 +660,14 @@ namespace PerformanceImprove.LoadCleanup
                     playerInCombat,
                     unsafeFacts);
 
-                if (reason == DeferReason.None) return true;
+                if (reason == DeferReason.None)
+                {
+                    if (NpcDiagnostics.Enabled)
+                        currentScope.Protection = playerInCombat ? "player_combat" :
+                            !currentScope.IsNonHostileFaction ? "faction" :
+                            LivingSuspended ? "suspended" : unsafeFacts ? "unsafe_plan" : "native";
+                    return true;
+                }
 
                 bool addedUnit = false;
                 bool addedComponent = false;
@@ -684,6 +707,7 @@ namespace PerformanceImprove.LoadCleanup
 
                 if (addedUnit)
                 {
+                    if (NpcDiagnostics.Enabled) NpcDiagnostics.Record(unit, "level_deferred", reason.ToString());
                     Interlocked.Increment(ref DeferredUnits);
                     switch (reason)
                     {
@@ -836,7 +860,7 @@ namespace PerformanceImprove.LoadCleanup
             try
             {
                 if (!__state && __instance.IsInCombat && Volatile.Read(ref activeDeferredCount) > 0)
-                    MaterializeTracked("player_combat", unit => unit.IsInGame);
+                    MaterializeTracked("player_combat", unit => unit.IsInGame, NpcViews.CaptureDistantCivilian());
             }
             catch (Exception ex) { RecordFault("player_combat", ex); }
         }
@@ -865,6 +889,18 @@ namespace PerformanceImprove.LoadCleanup
                 Materialize(unit, "dialog");
             }
             catch (Exception ex) { RecordFault("dialog", ex); }
+        }
+
+        private static void ActorPrefix(UnitEntityData unit, CutscenePlayerView player)
+        {
+            if (PendingLevels == 0 || !HasDeferred(unit)) return;
+            try
+            {
+                var data = player?.PlayerData;
+                if (data?.Cutscene != null && !data.LockControls && !data.Exclusive) return;
+            }
+            catch (Exception ex) { RecordFault("cutscene_actor", ex); }
+            Materialize(unit, "cutscene_actor");
         }
 
         private static void InspectUnitPrefix(UnitEntityData unit)
@@ -972,9 +1008,16 @@ namespace PerformanceImprove.LoadCleanup
                     if (state.Reason != DeferReason.FinallyDead && unit.Progression.CharacterLevel <= 0)
                         throw new InvalidOperationException("Deferred commoner did not gain a class level");
 
+                    bool hasSpellbooks = false;
                     foreach (Spellbook sb in unit.Descriptor.Spellbooks)
+                    {
+                        hasSpellbooks = true;
                         sb.UpdateAllSlotsSize(allowShrink: true);
-                    unit.Descriptor.Brain?.RestoreAvailableActions();
+                    }
+                    // Replenish rebuilds the AI after rest events. Keep the earlier pass when
+                    // equipment or spell changes can be observed, or no rest will follow.
+                    if (wasDead || state.Reason == DeferReason.FinallyDead || hasSpellbooks || unit.Inventory?.Items.Count > 0)
+                        unit.Descriptor.Brain?.RestoreAvailableActions();
 
                     if (wasDead)
                     {
@@ -1003,10 +1046,12 @@ namespace PerformanceImprove.LoadCleanup
                 }
 
                 Interlocked.Increment(ref MaterializedUnits);
+                NpcDiagnostics.Record(unit, "level_restored", reason);
             }
             catch (Exception ex)
             {
                 if (state.Reason != DeferReason.FinallyDead) LivingSuspended = true;
+                NpcDiagnostics.Record(unit, "level_failed", reason);
                 RecordFault("Materialize:" + reason, ex);
             }
         }
@@ -1051,7 +1096,7 @@ namespace PerformanceImprove.LoadCleanup
             }
         }
 
-        private static void MaterializeTracked(string reason, Predicate<UnitEntityData> include)
+        private static void MaterializeTracked(string reason, Predicate<UnitEntityData> include, Predicate<UnitEntityData> distant = null)
         {
             List<UnitEntityData> toMaterialize = null;
             lock (trackingLock)
@@ -1059,7 +1104,7 @@ namespace PerformanceImprove.LoadCleanup
                 int active = 0, keep = 0;
                 for (int i = 0; i < tracked.Count; i++)
                 {
-                    if (!tracked[i].TryGetTarget(out UnitEntityData u) || u == null || !table.TryGetValue(u, out _))
+                    if (!tracked[i].TryGetTarget(out UnitEntityData u) || u == null || !table.TryGetValue(u, out var state))
                         continue;
                     if (u.IsDisposed || u.Destroyed)
                     {
@@ -1069,8 +1114,16 @@ namespace PerformanceImprove.LoadCleanup
                     active++;
                     if (include == null || include(u))
                     {
-                        (toMaterialize ?? (toMaterialize = new List<UnitEntityData>())).Add(u);
-                        continue;
+                        if (distant == null || state.Reason != DeferReason.HubCrowd || !distant(u))
+                        {
+                            (toMaterialize ?? (toMaterialize = new List<UnitEntityData>())).Add(u);
+                            continue;
+                        }
+                        if (!state.Queued)
+                        {
+                            state.Queued = true;
+                            budget.Enqueue(tracked[i]);
+                        }
                     }
                     tracked[keep++] = tracked[i];
                 }
@@ -1082,7 +1135,43 @@ namespace PerformanceImprove.LoadCleanup
                 Materialize(toMaterialize[i], reason);
         }
 
-        internal static void FlushAll(string reason) => MaterializeTracked(reason, null);
+        internal static void Tick()
+        {
+            if (budget.Count == 0 || !Enabled || !RuntimeOn || materializingDepth != 0) return;
+            double now = (double)System.Diagnostics.Stopwatch.GetTimestamp() / System.Diagnostics.Stopwatch.Frequency;
+            if (now < nextBudget || LoadingProcess.Instance?.IsLoadingInProcess == true) return;
+            nextBudget = now + NpcViews.BackgroundDelay(UnityEngine.Time.unscaledDeltaTime);
+            DrainBudget();
+        }
+
+        private static void DrainBudget()
+        {
+            while (budget.Count > 0)
+            {
+                if (!budget.Dequeue().TryGetTarget(out var unit) || unit == null ||
+                    !table.TryGetValue(unit, out var state)) continue;
+                state.Queued = false;
+                if (!unit.IsInGame && !unit.IsDisposed && !unit.Destroyed && !unit.DestroyMark) continue;
+                long before = MaterializedUnits;
+                Materialize(unit, "combat_budget");
+                if (MaterializedUnits != before) BudgetedLevels++;
+                return;
+            }
+        }
+
+        private static void AppendPending(List<(string Blueprint, int Level, string State, string Reason)> result)
+        {
+            lock (trackingLock)
+                foreach (var weak in tracked)
+                    if (weak.TryGetTarget(out var unit) && table.TryGetValue(unit, out var state))
+                        result.Add(NpcDiagnostics.Describe(unit, "level_deferred", state.Queued ? "budget" : state.Reason.ToString()));
+        }
+
+        internal static void FlushAll(string reason)
+        {
+            MaterializeTracked(reason, null);
+            budget.Clear();
+        }
 
         private static void ResetTracking()
         {
@@ -1090,6 +1179,8 @@ namespace PerformanceImprove.LoadCleanup
             {
                 table = new ConditionalWeakTable<UnitEntityData, DeferredState>();
                 tracked.Clear();
+                budget.Clear();
+                nextBudget = 0;
                 Interlocked.Exchange(ref activeDeferredCount, 0);
             }
         }

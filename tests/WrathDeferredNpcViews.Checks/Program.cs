@@ -5,8 +5,11 @@ using System.Linq;
 using System.Reflection;
 using System.Reflection.Emit;
 using System.Runtime.CompilerServices;
+using System.Runtime.Serialization;
 using HarmonyLib;
 using Kingmaker.Blueprints;
+using Kingmaker.EntitySystem.Entities;
+using Kingmaker.UnitLogic;
 using WrathDeferredNpcViews;
 using WrathLifecycleFix;
 
@@ -23,7 +26,7 @@ internal static class Program
             string path = System.IO.Path.Combine(Managed, new AssemblyName(e.Name).Name + ".dll");
             return System.IO.File.Exists(path) ? Assembly.LoadFrom(path) : null;
         };
-        try { RunPolicy(); RunWeakSet(); RunRewrite(); RunWarmup(); RunActualIl(); Console.WriteLine($"{count} checks passed"); return 0; }
+        try { RunPolicy(); RunWeakSet(); RunDiagnostics(); RunRewrite(); RunWarmup(); RunActualIl(); Console.WriteLine($"{count} checks passed"); return 0; }
         catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
     }
     private static void RunPolicy()
@@ -173,6 +176,12 @@ internal static class Program
         Check(Math.Abs(Policy.NextIngameScanDelay(Policy.WarmKind.None, true, 0.016f) - 0.05) < 1e-9, "atlas-queue backpressure uses 50ms backoff");
         Check(Math.Abs(Policy.NextIngameScanDelay(Policy.WarmKind.None, false, 0.016f) - 0.1) < 1e-9, "idle scan uses 100ms interval");
 
+        Check(Policy.MemoryPressure(8 * 1024, 7L << 30) && !Policy.MemoryPressure(0, 7L << 30) &&
+            !Policy.MemoryPressure(16 * 1024, 7L << 30), "only high measured heap pressure reduces warmup budgets");
+        double normal = Policy.BudgetDelay(true, 0.016f, false);
+        Check(normal > 0 && Policy.BudgetDelay(true, 0.04f, false) > normal &&
+            Policy.BudgetDelay(true, 0.016f, true) > normal && Policy.BudgetDelay(false, 0.04f, true) == normal,
+            "adaptive warmup backs off on slow frames and memory pressure and can be disabled");
         var defaults = new WrathDeferredNpcViews.Settings();
         Check(defaults.DeferPlaceholders && defaults.AllPeacefulAreas && !defaults.ProfileOnly,
             "NPC deferral optimizations default to true while ProfileOnly defaults to false");
@@ -186,6 +195,14 @@ internal static class Program
         var first = new object(); var second = new object(); var third = new object();
         Check(set.Add(first) && !set.Add(first), "duplicate capture rejected");
         Check(set.Add(second) && !set.Add(third), "bounded queue rejects capacity overflow");
+        set.Failed(first, 0, false);
+        Check(!set.Ready(first, 1, false) && set.Ready(second, 1, false) && set.Ready(first, 1, true),
+            "failed view backs off independently while its first urgent request can take priority");
+        set.Failed(first, 1, true);
+        Check(!set.Ready(first, 4.999, true) && set.Ready(first, 5, false),
+            "repeated urgent requests honor per-unit exponential retry deadlines");
+        for (int i = 0; i < 100; i++) set.Failed(first, 5, true);
+        Check(set.Ready(first, 13, false), "retry deadline remains bounded after many failures");
         set.Complete(first);
         Check(!set.Contains(first) && set.Seen(first) && !set.Add(first), "completed owner never deferred twice");
         Check(set.Add(third) && set.Snapshot().Count == 2, "completed slot reusable");
@@ -214,6 +231,39 @@ internal static class Program
         Check(crowd.Snapshot(pending).Count == 0 && !crowd.MayHavePending, "drained scan releases strong references and stops polling");
         GC.KeepAlive(units);
         GC.KeepAlive(first); GC.KeepAlive(second); GC.KeepAlive(third);
+    }
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static WeakReference RecordDiagnostic()
+    {
+        T Empty<T>() => (T)FormatterServices.GetUninitializedObject(typeof(T));
+        var unit = Empty<UnitEntityData>();
+        unit.Descriptor = Empty<UnitDescriptor>();
+        var progression = Empty<UnitProgressionData>();
+        var level = AccessTools.Field(typeof(UnitProgressionData), "m_CharacterLevel");
+        AccessTools.Field(typeof(UnitDescriptor), "Progression").SetValue(unit.Descriptor, progression);
+        AccessTools.Property(typeof(UnitDescriptor), "OriginalBlueprint").SetValue(unit.Descriptor, new BlueprintUnit { name = "Civilian" });
+        NpcDiagnostics.Record(unit, "view_deferred", "spawn");
+        var row = NpcDiagnostics.Recent().Single();
+        Check(level.GetValue(progression) == null && row.Blueprint == "Civilian" && row.Level == -1,
+            "observing a partially constructed NPC leaves the native lazy level cache untouched");
+        level.SetValue(progression, 2);
+        for (int i = 0; i < 20; i++) NpcDiagnostics.Record(unit, "view_restored", i.ToString());
+        return new WeakReference(unit);
+    }
+    private static void RunDiagnostics()
+    {
+        Check(!NpcDiagnostics.Enabled, "NPC history starts disabled");
+        NpcDiagnostics.Enabled = true;
+        var weak = RecordDiagnostic();
+        GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect();
+        var rows = NpcDiagnostics.Recent();
+        Check(!weak.IsAlive && rows.Length == 16 && rows[0].Reason == "19" && rows[15].Reason == "4" &&
+            rows[0].Level == 2 && rows[0].State == "view_restored", "bounded NPC history shows newest first without retaining entities");
+        NpcDiagnostics.Enabled = false;
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 1000; i++) NpcDiagnostics.Record(null, "view_restored", "test");
+        Check(GC.GetAllocatedBytesForCurrentThread() == before && NpcDiagnostics.Recent().Length == 0 &&
+            NpcDiagnostics.Pending().Length == 0, "disabling NPC history clears all rows and records without allocation");
     }
     private sealed class Surrogate
     {
@@ -360,6 +410,11 @@ internal static class Program
         Check(AccessTools.Method(typeof(Kingmaker.AreaLogic.Cutscenes.CutscenePlayerData), "Start") != null &&
             AccessTools.Method(typeof(Kingmaker.Controllers.Dialog.DialogController), "StartDialog") != null, "cutscene and dialog barrier hooks available");
         Check(AccessTools.Method(unit, "JoinCombat", new[] { typeof(bool) }) != null, "combat escape hook available before unit joins combat");
+        var views = typeof(WrathDeferredNpcViews.Main);
+        var combat = AccessTools.Method(views, "CombatUpdated");
+        Check(!PatchProcessor.GetOriginalInstructions(combat).Any(c => c.Calls(AccessTools.Method(views, "ScriptBarrier"))) &&
+            combat.GetParameters().Any(p => p.Name == "__state" && p.ParameterType == typeof(bool)),
+            "combat updates protect once on entry without a full synchronous script flush every tick");
         Check(AccessTools.Property(typeof(Kingmaker.Player), "Chapter")?.PropertyType == typeof(int) &&
             AccessTools.Method(typeof(Kingmaker.Player), "SetChapter", new[] { typeof(int) }) != null, "chapter guard and transition hook available");
         Check(AccessTools.Method(typeof(Kingmaker.UnitLogic.Commands.Base.UnitCommand), "Init", new[] { unit }) != null &&

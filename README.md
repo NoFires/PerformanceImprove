@@ -1,28 +1,29 @@
-# PerformanceImprove (v0.9.0)
+# PerformanceImprove (v0.10.0)
 
 [![Game Version](https://img.shields.io/badge/WotR-2.7.0x-blue.svg)](https://store.steampowered.com/app/1184370/Pathfinder_Wrath_of_the_Righteous/)
 [![Mod Loader](https://img.shields.io/badge/Loader-UMM%20%2B%20Harmony-orange.svg)](https://www.nexusmods.com/site/mods/21)
-[![Status](https://img.shields.io/badge/Status-v0.9.0-brightgreen.svg)](#)
+[![Status](https://img.shields.io/badge/Status-v0.10.0-brightgreen.svg)](#)
 
 > **Shorter loading times, longer life. / 更短的加载时间，更长的寿命**
 
-PerformanceImprove is a Unity Mod Manager performance and diagnostic suite for *Pathfinder: Wrath of the Righteous*. Press `Ctrl + F10` for the English / 简体中文 menu. Version 0.9.0 keeps existing settings and defaults. The new progression panel optimization and lightweight diagnostics are opt-in.
+PerformanceImprove is a Unity Mod Manager performance and diagnostic suite for *Pathfinder: Wrath of the Righteous*. Open the bilingual menu with `Ctrl + F10`. Updates preserve saved settings. Try Balanced for everyday play, or leave your custom settings in place.
 
 > [!NOTE]
-> **Back up your saves before installing.** This build has been checked offline against the game assemblies. The tavern defense, transitions and multi-mod combinations still need in-game validation.
+> **Back up your saves before installing.** Merchant and corpse cleanup can permanently remove items. The [0.10.0 checks](docs/verification-0.10.0.md) include a Drezen save and 50 enabled mods on game version 2.7.0x. The tavern defense still needs a suitable pre-battle save.
 
-## What's new in 0.9.0
+## What's new in 0.10.0
 
-- **NPCs.** Civilian model deferral uses the effective peaceful faction instead of four fixed IDs. A separate check protects level-sensitive actors, including Hurlun at Defender's Heart. Eligible civilians regain levels before attacks, spells, hostility changes, combat or full serialization. Updating cannot reverse an earlier death or quest outcome.
-- **Character UI.** Preview spellbook copy works with logging off and preserves learning events. Try `FastProgressionPanel` to skip an incomplete first refresh. Font and blueprint caches return to the game path on incompatible input.
-- **Loading and saving.** Memory pressure or unavailable readings preserve the first cleanup and save GC. A save between cleanup passes prevents skipping the second pass. Escaped TabletopTweaks type names retain the original migration.
-- **Measurement.** Compare consecutive frame-time samples in UMM. [Lightweight diagnostics](docs/diagnostics-log.md) keep frame, memory and loading data. Detailed mode remains the default.
+- **Presets.** Conservative keeps native leveling, first-pass cleanup and save GC. Balanced defers eligible work. Aggressive also enables three experiments. Restore custom returns to the settings saved before your first switch.
+- **NPCs.** Restore combatants and nearby actors first, stagger distant peaceful NPCs, and back off failed models individually. Hurlun and other level-sensitive actors keep the original leveling path. The optional queue view includes 16 recent events.
+- **Character UI.** Spread CJK font prewarming across frames and index large spell lists during preview copies. The optional progression panel can reuse unchanged class rows.
+- **Assets and memory.** Sustained memory growth restores both cleanup passes. Try character atlas reuse and the CustomNpcPortraits fast path separately. Both default to off. [See the loading rules](docs/load-cleanup.md).
+- **Diagnostics.** Inspect frames of 100 ms or more, same-area memory changes and optional UMM startup and update rankings. [See measurement limits](docs/diagnostics-log.md).
 
 ---
 
 ## 📊 Historical measurements through v0.8.0
 
-These older measurements predate the 0.9.0 safety checks. They used a local **v2.7.0x** setup with 50–52 active mods for Drezen, world-map and save-load tests, and DLC2 for the baseline transition comparison.
+These older measurements predate the 0.9.0 and 0.10.0 safety checks. They used a local **v2.7.0x** setup with 50–52 active mods for Drezen, world-map and save-load tests, and DLC2 for the baseline transition comparison.
 
 | Feature | Default | Measured Result | Notes / What to Expect |
 | :--- | :---: | :--- | :--- |
@@ -67,9 +68,9 @@ These older measurements predate the 0.9.0 safety checks. They used a local **v2
 
 1. **Back up your saves** first:  
    `%UserProfile%\AppData\LocalLow\Owlcat Games\Pathfinder Wrath Of The Righteous\Saved Games`
-2. Drop `PerformanceImprove-0.9.0.zip` into [Unity Mod Manager](https://www.nexusmods.com/site/mods/21), or extract the `PerformanceImprove` folder into `<GameDirectory>/Mods/`.
+2. Drop `PerformanceImprove-0.10.0.zip` into [Unity Mod Manager](https://www.nexusmods.com/site/mods/21), or extract the `PerformanceImprove` folder into `<GameDirectory>/Mods/`.
 3. Remove any older standalone `WrathLifecycleFix`, `WrathDeferredNpcViews`, or `WrathPerformanceLab` folders if present.
-4. Launch the game, press `Ctrl + F10`, verify version **0.9.0**, and customize any toggles as desired (restart if changing `IncrementalGc` or startup mod optimizations).
+4. Launch the game, press `Ctrl + F10`, verify version **0.10.0**, and customize any toggles as desired (restart if changing `IncrementalGc` or startup mod optimizations).
 
 *   **Updating:** Overwrite the mod files, keeping `Mods/PerformanceImprove/Settings.xml`, `GcGuard.json`, and `Logs/` if you want to preserve settings and logs.
 *   **Uninstalling:** If you enabled `IncrementalGc`, uncheck it in UMM and click Save once before deleting `Mods/PerformanceImprove/` (so `boot.config` is cleaned up automatically).
@@ -78,20 +79,22 @@ These older measurements predate the 0.9.0 safety checks. They used a local **v2
 
 ## 🛠️ Validation & Bug Reporting
 
-*   The local release script `scripts/build-performance-improve.ps1` checks the NPC catalog against `blueprints.zip`, tests both Python tools, runs seven managed suites and verifies the ZIP manifest against the DLL, metadata and documentation. See the [validation notes](docs/verification-0.9.0.md) for prerequisites and in-game checks.
+*   The local release script `scripts/build-performance-improve.ps1` checks the NPC catalog against `blueprints.zip`, tests both Python tools, runs seven managed suites and verifies the ZIP manifest against the DLL, metadata and documentation. See the [validation notes](docs/verification-0.10.0.md) for prerequisites and in-game checks.
 *   Include the game and mod versions, reproduction steps, relevant settings and a log excerpt when reporting problems. Logs include the list of active mods.
 
 ---
 
 ## 🇨🇳 中文说明 / Chinese Overview
 
-**PerformanceImprove v0.9.0** 面向《开拓者：正义之怒》v2.7.0x。先备份存档，再用 UMM 安装。覆盖升级请保留 `Settings.xml`、`GcGuard.json` 和 `Logs/`。按 `Ctrl + F10` 打开[功能与安全说明](docs/performance-improve.md)中对应的开关。
+**PerformanceImprove v0.10.0** 面向《开拓者：正义之怒》v2.7.0x。先备份存档，再用 UMM 安装。覆盖升级请保留 `Settings.xml`、`GcGuard.json` 和 `Logs/`。按 `Ctrl + F10` 打开[功能与安全说明](docs/performance-improve.md)中对应的开关。
 
-### v0.9.0 变化
+### v0.10.0 变化
 
-- **平民和战斗**。模型按实际阵营筛选。职业升级还会核对初始效果、职业和专长。胡尔伦等有负等级风险的单位立即交给游戏升级。攻击、施法、转敌和完整存档前会为相关延迟单位补级。旧档已发生的死亡和剧情不会被改写。
-- **角色界面**。关闭日志仍可保留法术书复制优化。新增的角色进展页优化和轻量诊断默认关闭。可在「帧时间对照」里分段比较，详见[采样方法](docs/diagnostics-log.md)。
-- **读写与兼容性**。内存压力过高或读数无效时保留首轮清理与存档 GC。补强蓝图、字体缓存和增量 GC 配置的失败回退。详见[加载规则](docs/load-cleanup.md)和[验证记录](docs/verification-0.9.0.md)。
+- **性能预设**。保守、均衡、激进三档可切换，支持恢复首次切换前的自定义配置。预设保留个人的增量 GC、商人、尸体和日志设置。
+- **平民和战斗**。优先恢复参战者和附近单位，远处和平平民分帧处理。胡尔伦等有负等级风险的单位仍由游戏立即升级。新增待处理队列、最近 16 条记录和单个模型的失败重试间隔。
+- **角色界面**。汉字预热拆到多帧，法术书预览为长列表建立临时索引，关闭日志仍有效。进展页实验可复用未变化的职业行。
+- **资源和内存**。连续切图内存增长过快时恢复两遍清理。角色图集复用、CustomNpcPortraits 头像优化默认关闭。详见[加载规则](docs/load-cleanup.md)。
+- **诊断**。查看 ≥100 ms 的长帧、同一区域重访内存变化，以及可选的 UMM 启动和更新耗时排行。详见[采样方法](docs/diagnostics-log.md)和[验证记录](docs/verification-0.10.0.md)。
 
 ### v0.8.1 历史修复
 *   **修复 `LazyPlaceholderLevelUp` 导致胡尔伦（`Hurlun_DH`）等带负面等级/Buff 占位 NPC 提前暴毙的问题**：对存活占位 NPC 启用保守 `BlueprintBuff` 白名单与递归 `AddFacts` 筛查（含 `DeathOnLevelStacks`、负值生命修正、模板及未知/第三方 Mod 非空 Buff 一律不延迟），将 `OnIsInGameChanged` 改为前置拦截，统一通过 `Rulebook.AssignSource` 在抗性/豁免/免疫结算前补激活，并改用 `ModifiableValue.Modifier` 血量护盾且在补激活后补发 `IUnitInitializedHandler` 重算难度血量倍率与补穿熟练度装备。

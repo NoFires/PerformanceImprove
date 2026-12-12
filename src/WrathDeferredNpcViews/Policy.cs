@@ -106,6 +106,13 @@ namespace WrathDeferredNpcViews
         internal const double IngameSlowFrameBackoffSeconds = 0.12;
         internal const double IdleScanIntervalSeconds = 0.1;
 
+        internal static bool MemoryPressure(int memoryMb, long reservedBytes) =>
+            memoryMb > 0 && reservedBytes > 0 && reservedBytes >= (long)memoryMb * 1024 * 1024 * 3 / 4;
+
+        internal static double BudgetDelay(bool adaptive, float frameDelta, bool pressure) =>
+            !adaptive ? IngameCooldownSeconds : pressure ? 0.4 :
+            frameDelta > IngameSlowFrameThresholdSeconds ? 0.2 : IngameCooldownSeconds;
+
         internal enum WarmKind
         {
             None = 0,

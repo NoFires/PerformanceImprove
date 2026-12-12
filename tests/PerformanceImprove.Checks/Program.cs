@@ -27,6 +27,27 @@ internal static class Program
     {
         try
         {
+            var tuned = new Configuration { SpellbookCopyFast = false, MerchantSaleCleanup = false, IncrementalGc = false,
+                Diagnostics = false, TextureWaitBurst = 3, Npc = new WrathDeferredNpcViews.Settings { PrewarmRadius = 92 } };
+            PerformanceProfile.Apply(tuned, Preset.Conservative);
+            Check(!tuned.SkipSaveGc && !tuned.LazyPlaceholderLevelUp && !tuned.Npc.AllNonPartyNpcs &&
+                !tuned.ReuseCharacterAtlases && tuned.Npc.PrewarmRadius >= 45, "conservative preset keeps native save GC and level-up");
+            PerformanceProfile.Apply(tuned, Preset.Balanced);
+            Check(tuned.SkipSaveGc && tuned.LazyPlaceholderLevelUp && !tuned.FastProgressionPanel &&
+                tuned.Npc.PrewarmRadius == 45, "balanced preset keeps experimental optimizations off");
+            PerformanceProfile.Apply(tuned, Preset.Aggressive);
+            Check(tuned.FastProgressionPanel && tuned.ReuseCharacterAtlases && tuned.FastCustomNpcPortraits &&
+                tuned.AdaptiveNpcWarmup && !tuned.SpellbookCopyFast && !tuned.MerchantSaleCleanup &&
+                !tuned.IncrementalGc && !tuned.Diagnostics, "presets leave data cleanup, boot settings, spellbooks and diagnostics untouched");
+            var profileXml = new XmlSerializer(typeof(Configuration));
+            using (var buffer = new StringWriter())
+            {
+                profileXml.Serialize(buffer, tuned);
+                var untuned = (Configuration)profileXml.Deserialize(new StringReader(buffer.ToString()));
+                PerformanceProfile.Apply(untuned, Preset.Custom);
+                Check(untuned.Npc.PrewarmRadius == 92 && untuned.TextureWaitBurst == 3 &&
+                    !untuned.FastCustomNpcPortraits && untuned.BeforePreset == null, "custom preset survives multiple switches and a save/reload");
+            }
             var calls = new List<string>(); var lifecycle = new Fake("life", calls); var npc = new Fake("npc", calls);
             var group = new FeatureGroup(lifecycle.Slot(), npc.Slot());
             Check(group.Enable(true, true) && group.Lifecycle.Active && group.Npc.Active, "both features initialize under one host");
@@ -38,6 +59,15 @@ internal static class Program
             Check(!group.Disable() && group.Enabled && group.Lifecycle.Active && group.Npc.Active, "NPC restoration refusal keeps master and lifecycle active");
             Check(calls.SequenceEqual(new[] { "npc:False" }), "failed NPC disable does not touch lifecycle tracking");
             npc.FailDisable = false; calls.Clear();
+            lifecycle.FailDisable = true;
+            Check(!group.Disable() && group.Enabled && group.Lifecycle.Active && group.Npc.Active &&
+                calls.SequenceEqual(new[] { "npc:False", "life:False", "npc:True" }),
+                "later disable refusal restores previously active slots in reverse order");
+            lifecycle.FailDisable = false; calls.Clear();
+            Check(!group.Disable(() => false) && group.Enabled && group.Lifecycle.Active && group.Npc.Active &&
+                calls.SequenceEqual(new[] { "npc:False", "life:False", "life:True", "npc:True" }),
+                "dispatcher detach failure keeps the original set of features running");
+            calls.Clear();
             Check(group.Disable() && !group.Enabled && !group.Lifecycle.Active && !group.Npc.Active, "master disable turns off both features");
             Check(calls.SequenceEqual(new[] { "npc:False", "life:False" }), "NPC models restored before lifecycle cleanup disabled");
             calls.Clear(); group.Tick(1); Check(calls.Count == 0, "disabled master performs no feature updates");
@@ -86,8 +116,11 @@ internal static class Program
             bool OpenLog() { observed = spellSlot.Active; return true; }
             var logSlot = new FeatureSlot(OpenLog, active => !active || OpenLog(), () => true, _ => { });
             group = new FeatureGroup(lifecycle.Slot(), npc.Slot(), diagnostics: logSlot, spellbook: spellSlot);
-            Check(group.Enable(false, false, diagnostics: true, spellbook: true) && observed && group.Disable(),
+            Check(group.Enable(false, false, diagnostics: true, spellbook: true) && observed,
                 "session starts after spellbook installation and records its active state");
+            observed = false;
+            Check(!group.Disable(() => false) && observed && group.Disable(),
+                "reopened session sees active spellbook when dispatcher shutdown is refused");
             Check(group.Enable(false, false, diagnostics: true) && !observed && group.Unload(),
                 "a later session sees the disabled spellbook state");
             spell.FailInitialize = true;

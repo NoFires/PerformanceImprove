@@ -1,14 +1,18 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Reflection;
 using System.Runtime.CompilerServices;
+using System.Runtime.Serialization;
 using HarmonyLib;
 using Kingmaker.Blueprints;
 using Kingmaker.Blueprints.JsonSystem;
 using Kingmaker.Blueprints.JsonSystem.BinaryFormat;
 using Kingmaker.Localization;
 using Kingmaker.Localization.Shared;
+using Kingmaker.UI.MVVM._VM.CharGen.Phases.Class;
 using PerformanceImprove.LoadCleanup;
 using static BlueprintCore.Utils.EncyclopediaTool;
 
@@ -198,12 +202,87 @@ internal static class CacheChecks
             FastFontRendering.Toggle(true);
             mapper.Save();
             check(mapper.Saves == 4, "cache test disabling restores native saves and re-enabling starts with a clean cache");
+            Prewarm(check, guards);
         }
         finally
         {
             guards.UnpatchAll(guards.Id);
             FastFontRendering.Unload();
         }
+    }
+
+    private static IList fonts;
+    private static IDictionary lookup;
+    private static readonly List<uint[]> uploads = new List<uint[]>();
+    private static bool GetFonts(ref object __result) { __result = fonts; return false; }
+    private static bool FontTables(ref object __1, ref HashSet<uint> __2, ref bool __result)
+    {
+        __1 = lookup;
+        __2 = new HashSet<uint> { 0x4e01u };
+        __result = lookup != null;
+        return false;
+    }
+    private static bool Upload(uint[] __1, ref int __result)
+    {
+        uploads.Add(__1);
+        __result = __1.Length;
+        return false;
+    }
+
+    private static void Prewarm(Action<bool, string> check, Harmony guards)
+    {
+        var font = typeof(FastFontRendering);
+        var snapshot = AccessTools.Method(font, "SnapshotCandidateDynamicFonts");
+        var type = snapshot.ReturnType.GetGenericArguments()[0];
+        var asset = FormatterServices.GetUninitializedObject(type);
+        var lookupField = AccessTools.Field(type, "m_CharacterLookupDictionary");
+        lookup = (IDictionary)Activator.CreateInstance(lookupField.FieldType);
+        fonts = (IList)Activator.CreateInstance(snapshot.ReturnType);
+        fonts.Add(asset);
+        guards.Patch(snapshot, prefix: new HarmonyMethod(typeof(CacheChecks), nameof(GetFonts)));
+        guards.Patch(AccessTools.Method(font, "TryGetFontTables"), prefix: new HarmonyMethod(typeof(CacheChecks), nameof(FontTables)));
+        guards.Patch(AccessTools.Method(font, "UploadGlyphs"), prefix: new HarmonyMethod(typeof(CacheChecks), nameof(Upload)));
+        var page = (CharGenClassPhaseVM)FormatterServices.GetUninitializedObject(typeof(CharGenClassPhaseVM));
+        var item = (CharGenClassSelectorItemVM)FormatterServices.GetUninitializedObject(typeof(CharGenClassSelectorItemVM));
+        string title = new string(Enumerable.Range(0x4e00, 128).Select(i => (char)i).ToArray());
+        AccessTools.Field(item.GetType(), "DisplayName").SetValue(item, "<b>" + title + title + "</b>");
+        AccessTools.Field(page.GetType(), "m_ClassesVMs").SetValue(page, new List<CharGenClassSelectorItemVM> { item });
+        void Schedule() => AccessTools.Method(font, "CreateClassListSelectorPostfix").Invoke(null, new object[] { page });
+        Schedule();
+        Schedule();
+        check(uploads.Count == 0 && FastFontRendering.Faults == 0 && FastFontRendering.PendingGlyphs > 0,
+            "opening a class list queues glyphs without a synchronous atlas upload");
+        FastFontRendering.Tick();
+        check(uploads.Count == 1 && uploads[0][0] == 0x4e00 && uploads[0].Length <= 32, "first frame prioritizes visible class names");
+        lookup.Add(0x4e60u, null);
+        for (int i = 0; i < 80; i++)
+        {
+            int before = uploads.Count;
+            FastFontRendering.Tick();
+            if (uploads.Count > before + 1) throw new Exception("multiple font uploads in one frame");
+        }
+        var glyphs = uploads.SelectMany(group => group).ToList();
+        check(FastFontRendering.PendingGlyphs == 0 && uploads.All(group => group.Length <= 24) && glyphs.Distinct().Count() == glyphs.Count &&
+            !glyphs.Contains(0x4e01u) && !glyphs.Contains(0x4e60u) && glyphs.Count(ch => ch >= 0x4e00 && ch < 0x4e80) == 126,
+            "prewarm deduplicates repeated page builds and skips missing or already rendered glyphs");
+        uploads.Clear();
+        Schedule();
+        FastFontRendering.Configure(false);
+        FastFontRendering.Configure(true);
+        FastFontRendering.Tick();
+        check(uploads.Count == 0, "disabling fonts drops queued prewarm");
+        Schedule();
+        lookup = null;
+        FastFontRendering.Tick();
+        lookup = (IDictionary)Activator.CreateInstance(lookupField.FieldType);
+        FastFontRendering.Tick();
+        check(uploads.Count == 0, "dead dynamic fonts are discarded without retrying");
+        Schedule();
+        AccessTools.Field(page.GetType(), "m_IsDisposed").SetValue(page, true);
+        FastFontRendering.Tick();
+        check(uploads.Count == 0 && FastFontRendering.Faults == 0, "closed class panels stop prewarming immediately");
+        fonts = null;
+        lookup = null;
     }
 }
 

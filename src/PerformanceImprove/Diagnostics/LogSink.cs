@@ -85,7 +85,7 @@ namespace PerformanceImprove.Diagnostics
             }
             writer.WriteLine(line);
             // FlushTimings flushes its entire sampling window together.
-            if (kind != "timing") writer.Flush();
+            if (kind != "timing" && kind != "stall" && kind != "mod_time") writer.Flush();
             bytes += size;
             Records++;
         }

@@ -27,6 +27,7 @@ using Kingmaker.Localization.Shared;
 using Kingmaker.QA;
 using Kingmaker.ResourceManagement;
 using Kingmaker.UnitLogic.Parts;
+using Kingmaker.UnitLogic.Commands;
 using Kingmaker.UnitLogic.Commands.Base;
 using Kingmaker.Utility;
 using Kingmaker.View;
@@ -79,10 +80,26 @@ namespace WrathDeferredNpcViews
         private static bool enabled, session, barrier, createPatched, spawnPatched;
         private static Type afterSceneIteratorType;
         private static int bypass, generation;
-        private static double nextScan, nextLog, nextRetry;
+        private static double nextScan, nextLog, nextRetry, nextMemorySample, nextBackground;
+        private static bool memoryPressure;
         private static long deferred, warmed, failed, capacitySkips, createCalls, createTicks, spawnCalls, spawnTicks;
         private static BoundedCsv csv;
         private static readonly Stopwatch clock = Stopwatch.StartNew();
+        internal static bool AdaptiveWarmup { get; set; } = true;
+        internal static int PendingViews => work.PendingCount;
+        internal static long RestoredViews => warmed;
+        internal static long FailedViews => failed;
+        internal static long RetrySkips { get; private set; }
+        internal static long BudgetedViews { get; private set; }
+        internal static bool PrepareScopeChange() => Flush("preset");
+
+        internal static void AppendPending(List<(string Blueprint, int Level, string State, string Reason)> result)
+        {
+            double now = clock.Elapsed.TotalSeconds;
+            foreach (var unit in work.Snapshot())
+                result.Add(NpcDiagnostics.Describe(unit, "view_deferred",
+                    !work.Ready(unit, now, false) ? "retry" : barrier ? "budget" : "proximity"));
+        }
 
         private sealed class SpawnScope
         {
@@ -175,8 +192,10 @@ namespace WrathDeferredNpcViews
             Patch(AccessTools.Method(typeof(CutscenePlayerData), "Start"), postfix: nameof(CutsceneStarted));
             Patch(AccessTools.Method(typeof(DialogController), "StartDialog"), prefix: nameof(ScriptBarrier));
             Patch(AccessTools.Method(typeof(Game), "StartMode"), prefix: nameof(ModeStarting));
-            Patch(AccessTools.Method(typeof(UnitEntityData), "JoinCombat"), prefix: nameof(ScriptBarrier));
-            Patch(AccessTools.Method(typeof(Player), "UpdateIsInCombat"), postfix: nameof(CombatUpdated));
+            Patch(AccessTools.Method(typeof(UnitEntityData), "JoinCombat"), prefix: nameof(CombatantNeeded));
+            Patch(AccessTools.Method(typeof(Player), "UpdateIsInCombat"), prefix: nameof(CombatUpdating), postfix: nameof(CombatUpdated));
+            foreach (Type command in new[] { typeof(UnitAttack), typeof(UnitUseAbility), typeof(UnitAttackOfOpportunity), typeof(UnitCustomFreeAttackBase) })
+                Patch(AccessTools.DeclaredMethod(command, "Init", new[] { typeof(UnitEntityData) }), prefix: nameof(CombatCommandNeeded));
             Patch(AccessTools.Method(typeof(Player), "SetChapter"), prefix: nameof(ChapterChanging));
             Patch(AccessTools.Method(typeof(UnitCommand), "Init"), prefix: nameof(CommandNeeded));
             Patch(AccessTools.Method(typeof(UnitCommand), "Start"), prefix: nameof(CommandStarting));
@@ -229,7 +248,7 @@ namespace WrathDeferredNpcViews
             work = new WeakWorkSet<UnitEntityData>(Capacity);
             int chapter = Game.Instance?.Player?.Chapter ?? 0;
             session = area != null && Policy.AllowedArea(area.AssetGuid.ToString(), area.HideParty, chapter, settings.AllPeacefulAreas);
-            barrier = false; nextScan = 0; nextRetry = 0;
+            barrier = false; nextScan = 0; nextRetry = 0; nextBackground = 0;
             generation++;
             Log(session ? ("begin_session:" + (area.name ?? area.AssetGuid.ToString())) : "begin_other_area");
         }
@@ -293,7 +312,8 @@ namespace WrathDeferredNpcViews
             {
                 if (!CanDefer || original == Dummy || work.Seen(unit) || !Safe(unit)) return original;
                 if (!work.Add(unit)) { capacitySkips++; return original; }
-                deferred++; return Dummy;
+                deferred++; NpcDiagnostics.Record(unit, "view_deferred", "create_view");
+                return Dummy;
             }
             catch (Exception ex) { Fault("select_view", ex); return original; }
         }
@@ -380,7 +400,11 @@ namespace WrathDeferredNpcViews
                 spawn.Created = __instance;
                 // The original constructor sets this to true for its native dummy. Our temporary choice must not persist.
                 dummyFlag.SetValue(__instance, false);
-                if (work.Add(__instance)) deferred++;
+                if (work.Add(__instance))
+                {
+                    deferred++;
+                    NpcDiagnostics.Record(__instance, "view_deferred", "spawn");
+                }
                 else { capacitySkips++; barrier = true; }
             }
             catch (Exception ex) { Fault("constructor", ex); }
@@ -438,7 +462,28 @@ namespace WrathDeferredNpcViews
         }
         public static void CommandNeeded(UnitEntityData executor) => Require(executor, "command_init");
         public static void CommandStarting(UnitCommand __instance) => Require(__instance.Executor, "command_start");
-        public static void CombatUpdated(Player __instance) { if (__instance.IsInCombat) ScriptBarrier(); }
+        public static void CombatantNeeded(UnitEntityData __instance) => Require(__instance, "join_combat");
+        public static void CombatCommandNeeded(UnitCommand __instance, UnitEntityData executor)
+        {
+            if (!work.MayHavePending) return;
+            Require(executor, "combat_command");
+            try
+            {
+                UnitEntityData target = __instance.TargetUnit;
+                if (!ReferenceEquals(target, executor)) Require(target, "combat_target");
+            }
+            catch (Exception ex) { Fault("combat_target", ex); }
+        }
+        public static void CombatUpdating(Player __instance, out bool __state) => __state = __instance.IsInCombat;
+        public static void CombatUpdated(Player __instance, bool __state)
+        {
+            if (__state || !__instance.IsInCombat || !enabled || !session) return;
+            barrier = true;
+            if (!work.MayHavePending) return;
+            var distant = CaptureDistantCivilian();
+            foreach (var unit in work.Snapshot())
+                if (!distant(unit)) Require(unit, "player_combat");
+        }
         public static void ChapterChanging(int chapter) { if (!AreaChapterOk(chapter)) ScriptBarrier(); }
         public static void CutsceneStarted(CutscenePlayerData __instance)
         {
@@ -456,12 +501,14 @@ namespace WrathDeferredNpcViews
         {
             if (type == GameModeType.Cutscene || type == GameModeType.Dialog) ScriptBarrier();
         }
-        private static void Require(UnitEntityData unit, string reason)
+        private static bool Require(UnitEntityData unit, string reason)
         {
-            if (bypass == 0 && unit != null && work.Contains(unit)) Warm(unit, reason);
+            if (bypass != 0 || unit == null || !work.Contains(unit)) return true;
+            if (!work.Ready(unit, clock.Elapsed.TotalSeconds, true)) { RetrySkips++; return false; }
+            return Warm(unit, reason, urgent: true);
         }
 
-        private static bool Warm(UnitEntityData unit, string reason, bool force = false)
+        private static bool Warm(UnitEntityData unit, string reason, bool force = false, bool urgent = false)
         {
             if (!force && !work.Contains(unit)) return true;
             if (unit.IsDisposed || unit.Destroyed || unit.DestroyMark)
@@ -492,6 +539,7 @@ namespace WrathDeferredNpcViews
                 if (replacement.Fader != null) replacement.SetVisible(replacement.IsVisible, true);
                 UnityEngine.Object.Destroy(old.gameObject);
                 work.Complete(unit); warmed++; Log(reason);
+                NpcDiagnostics.Record(unit, "view_restored", reason);
                 return true;
             }
             catch (Exception ex)
@@ -501,7 +549,9 @@ namespace WrathDeferredNpcViews
                     try { unit.AttachToViewOnLoad(old); } catch (Exception rollback) { entry.Logger.LogException(rollback); }
                 }
                 if (replacement != null && replacement != old && unit.View != replacement) UnityEngine.Object.Destroy(replacement.gameObject);
-                Fault("restore", ex); nextRetry = clock.Elapsed.TotalSeconds + 2; return false;
+                work.Failed(unit, clock.Elapsed.TotalSeconds, urgent);
+                NpcDiagnostics.Record(unit, "view_failed", reason);
+                Fault("restore", ex); return false;
             }
             finally { bypass--; }
         }
@@ -509,9 +559,87 @@ namespace WrathDeferredNpcViews
         {
             if (!work.MayHavePending) return true;
             bool success = true;
-            foreach (var unit in work.Snapshot()) success &= Warm(unit, reason);
+            foreach (var unit in work.Snapshot())
+            {
+                success &= reason == "script_barrier" ? Require(unit, reason) : Warm(unit, reason);
+            }
             return success;
         }
+
+        // Capture once per combat transition. Unknown visibility or faction requires immediate restoration.
+        internal static Predicate<UnitEntityData> CaptureDistantCivilian()
+        {
+            try
+            {
+                Camera camera = Game.Instance?.UI?.GetCameraRig()?.Camera;
+                if (camera == null) return _ => false;
+                var party = new List<Vector3>();
+                CollectAnchors(party);
+                if (party.Count == 0) return _ => false;
+                return unit =>
+                {
+                    try
+                    {
+                        if (unit.IsDisposed || unit.Destroyed || unit.DestroyMark || unit.HoldingState == null ||
+                            !unit.IsInGame || unit.IsInCombat || unit.CutsceneControlledUnit != null ||
+                            unit.IsPlayerFaction || unit.IsDirectlyControllable || unit.IsPlayersEnemy ||
+                            unit.State.IsDead || unit.State.IsFinallyDead || !unit.State.IsConscious || !unit.Commands.Empty ||
+                            unit.Descriptor.IsEssentialForGame || unit.Get<UnitPartVendor>() != null ||
+                            unit.Get<UnitPartCompanion>() != null || unit.Get<UnitPartPet>() != null ||
+                            unit.Faction == null || !Policy.IsCivilianFaction(unit.Blueprint, unit.Faction) ||
+                            unit.AttackFactions.GetEnumerator().MoveNext()) return false;
+                        var group = unit.Group;
+                        if (group == null || group.IsInCombat || group.AttackFactions.Count != 0) return false;
+                        var position = unit.Position;
+                        var point = camera.WorldToViewportPoint(position + Vector3.up);
+                        return !Policy.NeedsFull(true, true, true, InCamera(point),
+                            DistanceSquared(party, position), settings?.PrewarmRadius ?? 45);
+                    }
+                    catch { return false; }
+                };
+            }
+            catch { return _ => false; }
+        }
+
+        private static void CollectAnchors(List<Vector3> party)
+        {
+            party.Clear();
+            foreach (var u in Game.Instance.State.Units.All)
+                if (u.IsDirectlyControllable && u.IsInGame && !u.IsDisposed) party.Add(u.Position);
+        }
+
+        private static double DistanceSquared(List<Vector3> party, Vector3 position)
+        {
+            double distance = double.PositiveInfinity;
+            foreach (var anchor in party)
+            {
+                var delta = anchor - position;
+                distance = Math.Min(distance, delta.x * delta.x + delta.z * delta.z);
+            }
+            return distance;
+        }
+
+        private static bool InCamera(Vector3 point) =>
+            float.IsNaN(point.x) || float.IsNaN(point.y) || float.IsNaN(point.z) ||
+            float.IsInfinity(point.x) || float.IsInfinity(point.y) || float.IsInfinity(point.z) ||
+            (point.z > 0 && point.x >= -0.4 && point.x <= 1.4 && point.y >= -0.4 && point.y <= 1.4);
+
+        private static bool UnderMemoryPressure()
+        {
+            if (!AdaptiveWarmup) return false;
+            double now = clock.Elapsed.TotalSeconds;
+            if (now < nextMemorySample) return memoryPressure;
+            nextMemorySample = now + 1;
+            try { memoryPressure = ReadPressure(); }
+            catch { memoryPressure = false; }
+            return memoryPressure;
+        }
+
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        private static bool ReadPressure() => Policy.MemoryPressure(SystemInfo.systemMemorySize,
+            UnityEngine.Profiling.Profiler.GetTotalReservedMemoryLong());
+
+        internal static double BackgroundDelay(float frameDt) => Policy.BudgetDelay(AdaptiveWarmup, frameDt, UnderMemoryPressure());
 
         public static void WrapLoadingProcess(ref IEnumerator process)
         {
@@ -534,10 +662,11 @@ namespace WrathDeferredNpcViews
                     try
                     {
                         long startTicks = Stopwatch.GetTimestamp();
-                        long budgetTicks = Stopwatch.Frequency * 12 / 1000;
+                        double delay = BackgroundDelay(Time.unscaledDeltaTime);
+                        long budgetTicks = Stopwatch.Frequency * (delay > Policy.IngameCooldownSeconds ? 5 : 12) / 1000;
                         int count = 0;
                         bool warmedAny = false;
-                        while (count < 16 && WarmOne(true, out _) != Policy.WarmKind.None)
+                        while (count < 16 && WarmOne(true, false, out _) != Policy.WarmKind.None)
                         {
                             warmedAny = true;
                             count++;
@@ -566,24 +695,24 @@ namespace WrathDeferredNpcViews
             catch { }
         }
 
-        private static Policy.WarmKind WarmOne(bool allowOffscreen, out bool skippedOffscreen)
+        private static Policy.WarmKind WarmOne(bool allowOffscreen, bool allowDistant, out bool skippedOffscreen)
         {
             skippedOffscreen = false;
             if (!work.MayHavePending) return Policy.WarmKind.None;
-            try { return ScanAndWarm(allowOffscreen, out skippedOffscreen); }
+            try { return ScanAndWarm(allowOffscreen, allowDistant, out skippedOffscreen); }
             finally { scanBuffer.Clear(); }
         }
 
-        private static Policy.WarmKind ScanAndWarm(bool allowOffscreen, out bool skippedOffscreen)
+        private static Policy.WarmKind ScanAndWarm(bool allowOffscreen, bool allowDistant, out bool skippedOffscreen)
         {
             skippedOffscreen = false;
             work.Snapshot(scanBuffer);
             if (scanBuffer.Count == 0) return Policy.WarmKind.None;
             var camera = Game.Instance.UI?.GetCameraRig()?.Camera;
-            anchors.Clear();
-            foreach (var u in Game.Instance.State.Units.All)
-                if (u.IsDirectlyControllable && u.IsInGame && !u.IsDisposed) anchors.Add(u.Position);
+            CollectAnchors(anchors);
+            double now = clock.Elapsed.TotalSeconds;
             UnitEntityData chosen = null;
+            UnitEntityData distant = null;
             Policy.WarmKind chosenKind = Policy.WarmKind.None;
             double best = double.PositiveInfinity;
             foreach (var unit in scanBuffer)
@@ -592,19 +721,15 @@ namespace WrathDeferredNpcViews
                 { work.Complete(unit); continue; }
                 if (unit.View == null) continue;
                 if (!unit.View.IsOptimizationDummy) { work.Complete(unit); continue; }
-                if (barrier || anchors.Count == 0 || camera == null || !Safe(unit))
+                if (!work.Ready(unit, now, false)) { RetrySkips++; continue; }
+                if (anchors.Count == 0 || camera == null || !Safe(unit))
                     return Warm(unit, "state_changed") ? Policy.WarmKind.Urgent : Policy.WarmKind.None;
                 var position = unit.Position;
-                double distance = double.PositiveInfinity;
-                foreach (var anchor in anchors)
-                {
-                    var delta = anchor - position;
-                    distance = Math.Min(distance, delta.x * delta.x + delta.z * delta.z);
-                }
+                double distance = DistanceSquared(anchors, position);
                 if (double.IsNaN(distance) || double.IsInfinity(distance))
                     return Warm(unit, "invalid_distance") ? Policy.WarmKind.Urgent : Policy.WarmKind.None;
                 var point = camera.WorldToViewportPoint(position + Vector3.up);
-                bool inCamera = point.z > 0 && point.x >= -0.4 && point.x <= 1.4 && point.y >= -0.4 && point.y <= 1.4;
+                bool inCamera = InCamera(point);
                 bool inViewport = point.z > 0 && point.x >= -0.05 && point.x <= 1.05 && point.y >= -0.05 && point.y <= 1.05;
                 if (Policy.NeedsFull(true, true, true, inCamera, distance, settings.PrewarmRadius))
                 {
@@ -622,6 +747,12 @@ namespace WrathDeferredNpcViews
                         best = priority;
                     }
                 }
+                else if (allowDistant && distant == null) distant = unit;
+            }
+            if (chosen == null && distant != null && Warm(distant, "combat_budget"))
+            {
+                BudgetedViews++;
+                return Policy.WarmKind.OffscreenPrewarm;
             }
             return (chosen != null && Warm(chosen, "proximity")) ? chosenKind : Policy.WarmKind.None;
         }
@@ -638,9 +769,11 @@ namespace WrathDeferredNpcViews
                 if (!work.MayHavePending || now < nextScan || now < nextRetry || Loading) return;
                 float frameDt = Time.unscaledDeltaTime > 0f ? Time.unscaledDeltaTime : dt;
                 GetPendingAtlasCounts(out int atlasPending, out int dxtPending);
-                bool backpressure = Policy.ShouldDeferNonUrgentWarm(frameDt, atlasPending, dxtPending);
-                Policy.WarmKind warmedKind = WarmOne(!backpressure, out bool skippedOffscreen);
+                bool backpressure = now < nextBackground || Policy.ShouldDeferNonUrgentWarm(frameDt, atlasPending, dxtPending);
+                bool allowDistant = barrier && now >= nextBackground && atlasPending <= 0 && dxtPending <= 0;
+                Policy.WarmKind warmedKind = WarmOne(!backpressure, allowDistant, out bool skippedOffscreen);
                 nextScan = now + Policy.NextIngameScanDelay(warmedKind, skippedOffscreen, frameDt);
+                if (warmedKind == Policy.WarmKind.OffscreenPrewarm) nextBackground = now + BackgroundDelay(frameDt);
             }
             catch (Exception ex) { Fault("update", ex); nextRetry = clock.Elapsed.TotalSeconds + 2; }
         }
