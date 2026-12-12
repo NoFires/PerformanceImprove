@@ -1,94 +1,132 @@
-[quote][b]PerformanceImprove v0.8.1 — Shorter loading times, longer life. / 更短的加载时间，更长的寿命[/b]
-Please back up your saves before installing. Starting in [b]v0.8.0[/b], all 18 performance optimizations default to [b]ON[/b], while debug/compatibility safety flags stay [b]OFF[/b]. Every option can be toggled inside the bilingual UMM menu ([b]Ctrl + F10[/b]).
-[b]Source & Issue Tracker:[/b] [url=https://github.com/NoFires/PerformanceImprove]https://github.com/NoFires/PerformanceImprove[/url]
+[size=5][b]PerformanceImprove 0.9.0[/b][/size]
+Pathfinder: Wrath of the Righteous • Unity Mod Manager • English / 简体中文
 
-[b]使用前建议先备份存档[/b]
-自 [b]v0.8.0[/b] 起，全部 18 项性能优化功能开箱默认开启（调试与安全兼容开关默认保持关闭），可在游戏内中英文 UMM 菜单（[b]Ctrl + F10[/b]）中随时单独勾选或关闭。若遇问题欢迎附诊断日志反馈。
-[b]源码与问题追踪：[/b] [url=https://github.com/NoFires/PerformanceImprove]https://github.com/NoFires/PerformanceImprove[/url][/quote]
-[quote][b]Compatibility / 兼容性说明[/b]
-Built and verified for WotR [b]v2.7.0x[/b], alongside [b]!ManyModsPerformanceFix[/b], [b]WrathPatches[/b], and [b]ModMenu[/b].
-If you used older standalone versions ([i]WrathLifecycleFix[/i], [i]WrathDeferredNpcViews[/i], or [i]WrathPerformanceLab[/i]), remove those folders first — everything is merged in [i]PerformanceImprove[/i].
+Reduce repeated work during area transitions, character creation and level-up. Compare frame times on the same route from the in-game menu.
+减少切图、开卡与升级时的重复工作，在游戏内直接对照同一路线的帧时间。
 
-适配游戏 [b]v2.7.0x[/b]，与 [b]!ManyModsPerformanceFix[/b]、[b]WrathPatches[/b] 及 [b]ModMenu[/b] 兼容。若曾安装旧版独立 Mod（[i]WrathLifecycleFix[/i]、[i]WrathDeferredNpcViews[/i] 或 [i]WrathPerformanceLab[/i]），安装前请先删除旧文件夹。[/quote]
+[quote][b]Before installing / 安装前请先备份存档[/b]
+[b]0.9.0 has only been checked offline[/b] against the WotR 2.7.0x assemblies. In-game performance and compatibility with your mod list remain unverified. Older runs included !ManyModsPerformanceFix, WrathPatches and ModMenu.
+[b]0.9.0 仅针对 2.7.0x 程序集做过离线验证。[/b]实机表现和多 Mod 兼容性仍待验证。旧版曾与 !ManyModsPerformanceFix、WrathPatches 和 ModMenu 一起测试。
+
+[b]Keep an earlier save.[/b] Sold stacks removed by merchant cleanup cannot be bought back. Returning to the world map can remove ordinary corpses and their remaining loot. Both options default to ON.
+[b]请保留较早的存档。[/b]商人清理掉的已售杂物无法回购，返回世界地图时也可能移除普通尸体及其剩余战利品。两项默认开启。[/quote]
+
+[url=https://github.com/NoFires/PerformanceImprove]Source and issues / 源码与问题反馈[/url]
 [line]
 
-[size=4][b]Measured Results / 实测效果 (v0.8.0, 50–52 Mods)[/b][/size]
+[size=4][b]What's new in 0.9.0 / 本版变化[/b][/size]
+Defaults below apply to a fresh install. Updates keep your saved settings.
+下文均为新配置默认值。更新时沿用已有设置。
 
 [list]
-[*][b]CharGen, Level-Up & Smooth Wheel Scrolling ([font=Courier New]FastCharGenAndLevelUp[/font])[/b] [color=#5cb85c][b](Default: ON)[/b][/color]
-Batches preview deep copies, reuses recommendation markers, deduplicates searches, filters still-visible entries in [font=Courier New]VirtualListElementsWalker.UpdateUsually[/font] to eliminate UP-scroll visible view steals, debounces wheel hover tooltips & phase [font=Courier New]OnPointerExit[/font], cleans hover state on [font=Courier New]DetachView[/font], and deduplicates [font=Courier New]InfoSectionVM.SetTemplate[/font] rebuilds semantically. Measured: [font=Courier New]TooltipDataChanged[/font] dropped [b]4,855.1 ms (315 calls, max 351.2 ms) -> 219.8 ms (13 calls, max 91.5 ms)[/b]; symmetric [font=Courier New]GoUp[/font] (0.066 ms/call) vs [font=Courier New]GoDown[/font] (0.065 ms/call).
-[b]开卡/升级流畅度与滚轮防抖[/b] [color=#5cb85c][b]（默认：开启）[/b][/color]：批处理预览深拷贝、根除向上滚轮抢占底部可见视图的不对称卡顿、抑制滚轮 Tooltip 与阶段退出重建风暴，并对同职业信息模板语义去重（[font=Courier New]TooltipDataChanged[/font] 由 4,855 ms 降至 220 ms）。[/*]
+[*][b]Civilian NPCs / 平民 NPC[/b]
+With [b]DeferredNpcViews[/b] ON, turn off [b]Npc.AllNonPartyNpcs[/b] to limit model deferral to civilians. The effective faction must be Peaceful, outside player control, non-hostile and free of attack targets. Factions flagged Neutral are excluded. The wider scope is ON by default.
+[b]DeferredNpcViews[/b] 默认启用。关闭默认开启的 [b]Npc.AllNonPartyNpcs[/b] 可将模型延迟范围收窄到平民。判定采用当前有效阵营，要求具有 Peaceful 标记、不可直接控制、非敌对且没有攻击目标，并排除带 Neutral 标记的阵营。[/*]
 
-[*][b]Dynamic TMP Fonts, Blueprint Pack Buffer & Save GC Skip ([font=Courier New]FastFontRendering[/font], [font=Courier New]FastBlueprintLoading[/font], [font=Courier New]SaveGcSkip[/font])[/b] [color=#5cb85c][b](Default: ON)[/b][/color]
-Resizes dynamic TMP atlases (`36 px / 2048x2048`), skips kerning rescans, caches [font=Courier New]FontMod[/font] mappings, batches glyph loads, and prewarms active fonts (`508–515` glyphs in [b]67–68 ms[/b]); buffers `228 MB` blueprint pack in memory ([b]67–202 ms[/b]) & caches `18–19` encyclopedia tag groups ([b]37–73 ms[/b]); skips blocking save-time [font=Courier New]GC.Collect()[/font].
-[b]动态字体、蓝图内存缓冲与保存跳过 GC[/b] [color=#5cb85c][b]（默认：开启）[/b][/color]：活跃字体预热 508–515 字耗时 67–68 ms；228 MB 蓝图包内存缓冲耗时 67–202 ms、百科标签缓存耗时 37–73 ms；移除保存协程主线程同步 GC。[/*]
+[*][b]NPC levels / 占位 NPC 等级[/b]
+[b]LazyPlaceholderLevelUp[/b] is ON. Living civilians and known background NPCs must also pass separate class, feat and initial-effect checks. Deferred levels are applied before joining combat, attacking, casting or turning hostile through scripts. Dialogue and inspection also trigger level restoration.
+[b]LazyPlaceholderLevelUp[/b] 默认开启。存活的平民和已核对的背景路人还须通过职业、专长与初始效果筛查。参战、攻击、施法、脚本转敌前会补齐等级，对话和查看角色时也会触发补级。
+[b]Hulrun follows the game's normal leveling path.[/b] If an older save already records his death, updating will not revive him or reset quests.
+[b]胡尔伦按原版流程升级。[/b]旧档已记录的死亡不会因更新而撤销，任务进度也不会重置。[/*]
 
-[*][b]Loading Old Saves with TabletopTweaks-Core ([font=Courier New]SkipNoOpSaveUpgrades[/font])[/b] [color=#5cb85c][b](Default: ON)[/b][/color]
-[b]~100 s -> ~5 s (~20x faster)[/b] on a 32 MB save created before TTT Core was enabled (real old save [b]96.9 s[/b]; controlled A/B [b]102.8 s -> 5.1 s[/b], [b]333/338[/b] files skipped). Saves already created with TTT `-117` already load in ~[b]2.2 s[/b].
-[b]老存档 TTT 迁移提速[/b] [color=#5cb85c][b]（默认：开启）[/b][/color]：在未启用 TTT Core 时保存的 32 MB 老存档，读档由 [b]102.8 s 降至 5.1 s[/b]（跳过 333/338 个无关文件）；已含 TTT 标记的新档本来就只需约 2.2 s。[/*]
+[*][b]Character previews / 角色预览[/b]
+[b]SpellbookCopyFast[/b] stays ON independently of logging. Eligible duplicate spells in a preview reuse the existing entry while preserving learn notifications. [b]FastProgressionPanel[/b] is experimental and OFF by default. It skips an early duplicate refresh when opening the progression page.
+[b]SpellbookCopyFast[/b] 默认开启。关闭日志后仍可在预览中复用符合条件的已学法术，并保留学习通知。实验项 [b]FastProgressionPanel[/b] 默认关闭，开启后会跳过打开进展页时过早的一次重复刷新。[/*]
 
-[*][b]Faster Area Transitions ([font=Courier New]SkipDuplicateLoadCleanup[/font], [font=Courier New]DeferAreaAssetUnload[/font], [font=Courier New]SkipFirstCleanupOnSaveLoad[/font])[/b] [color=#5cb85c][b](Default: ON)[/b][/color]
-[b]~3.3 s saved per transition[/b] ([b]9.9 s -> 6.6 s[/b] on DLC2) by skipping duplicate passes; on 16+ GB RAM machines, smart deferral skips normal pass 1 cleanly ([b]17.59 s -> 14.73 s[/b] first Drezen entry; [b]13.95 s -> 10.49 s / -24.8%[/b] World Map -> Drezen, Unity Reserved peak [b]2.07 GiB[/b]); save reloads save ~3.4 s (`11.2 s -> 7.9 s`).
-[b]切图加速与大内存智能延后卸载[/b] [color=#5cb85c][b]（默认：开启）[/b][/color]：跳过普通切图重复资源回收并智能延后 Pass 1 卸载，DLC2 每次省 ~3.3 s，眷泽城重返 [b]13.95 s -> 10.49 s（-24.8%）[/b]。[/*]
+[*][b]Loading and saving / 切图与存读档[/b]
+Forced unloads and autosaves between cleanup passes keep both passes. Low memory headroom or unavailable readings preserve the first cleanup and the save routine's forced GC. TabletopTweaks migration checks now recognize Unicode escapes. Extra texture queue work stops when the queue empties or stalls.
+强制卸载或卸载时自动存档会保留两遍清理。内存余量不足或读数不可用时，保留首遍清理和存档协程的强制 GC。TabletopTweaks 迁移检查可识别 Unicode 转义。贴图队列排空或停滞时停止额外推进。[/*]
 
-[*][b]Lazy Placeholder NPC Level-Up & Fast Reflection Probe Bake ([font=Courier New]LazyPlaceholderLevelUp[/font], [font=Courier New]FastReflectionProbeBake[/font], [font=Courier New]DeferDistantReflectionProbes[/font])[/b] [color=#5cb85c][b](Default: ON)[/b][/color]
-Defers [font=Courier New]AddClassLevels[/font] on hidden/dead/non-hostile hub-crowd placeholders until needed (50-mod Drezen [font=Courier New]BecomeUnit[/font] total dropped [b]7,040.3 ms -> 1,499.2–1,751.7 ms, -75% to -79%[/b]); switches loading probe bakes to [font=Courier New]AllFacesAtOnce[/font] with VSync uncapped & distant-probe deferral (68 realtime probes baked in [b]2.35–2.43 s[/b]).
-[b]占位 NPC 延迟升级与反射探针加速[/b] [color=#5cb85c][b]（默认：开启）[/b][/color]：占位 NPC [font=Courier New]BecomeUnit[/font] 总耗时降至 [b]1,499–1,752 ms（-75%～-79%）[/b]；68 颗探针烘焙耗时 [b]2.35–2.43 s[/b] 且远距探针延后至进图后完成。[/*]
+[*][b]Frame comparisons / 帧时间对照[/b]
+[b]Diagnostics[/b] is ON. For frame, memory and loading data alone, enable [b]DiagnosticsLightweight[/b] (default OFF). Detailed mode adds method timings, spellbook copies and reflection probe bakes. Changing modes starts a new file and resets the display.
+[b]Diagnostics[/b] 默认开启。只看帧时间、内存和加载阶段时，可打开默认关闭的 [b]DiagnosticsLightweight[/b]。详细模式还会记录方法耗时、法术书复制与反射探针烘焙。切换模式会另开日志并重置面板计时。[/*]
+[/list]
 
-[*][b]Broadened NPC Views, Portrait Click Smoothness & Startup Opts[/b]
+[size=4][b]Other settings enabled by default / 其他默认开启的选项[/b][/size]
 [list]
-[*][b]Deferred NPC Views ([color=#5cb85c]ON[/color]):[/b] Core & extended ([font=Courier New]Npc.DeferPlaceholders[/font], [font=Courier New]Npc.AllPeacefulAreas[/font]) exclude roaming NPCs, story-return siege map, cutscenes, dialogs, and combat, with frame-time & atlas/DXT backpressure throttling (~54–56 FPS in 50-mod Drezen).[/*]
-[*][b]Portrait Selection & Overtip Guard ([font=Courier New]SmoothSelectionAndOvertips[/font], [color=#5cb85c]ON[/color]):[/b] Skips redundant single-unit reselection broadcasts on repeated portrait clicks (camera centering preserved), skips hidden non-party overtip tweens, and kills overlapping child DOTweens.[/*]
-[*][b]Third-Party Startup Opts ([font=Courier New]DeferCustomNpcPortraitsScan[/font], [font=Courier New]FastCodexLibBpCache[/font], [color=#5cb85c]ON[/color]):[/b] Defers CustomNpcPortraits [font=Courier New]popUnitNames()[/font] until its UMM menu opens (~22 ms) and replaces [font=Courier New]CodexLib.BpCache[/font] O(N²) deduplication with O(1) [font=Courier New]HashSet[/font] (31,649 blueprints in ~2.27–3.36 s).[/*]
-[*][b]Incremental GC ([font=Courier New]IncrementalGc[/font], [color=#5cb85c]ON[/color]):[/b] Manages [font=Courier New]gc-max-time-slice[/font] (default 3 ms) in [font=Courier New]boot.config[/font] with [font=Courier New]GcGuard.json[/font] 2-crash auto-rollback protection.[/*]
-[*][b]World-Map Dead Corpse Cleanup ([font=Courier New]CleanDeadCorpsesOnWorldMap[/font], [color=#5cb85c]ON[/color]):[/b] Drops finally-dead ordinary corpses carrying only verified vendor-safe junk when leaving playable areas for the World Map (companions, pets, essential/interactive corpses, and all unique/named/quest/unidentified/mod items are kept; normal saves untouched).[/*]
+[*][b]Area transitions / 区域切换[/b]
+[b]SkipDuplicateLoadCleanup[/b] skips the second adjacent cleanup on ordinary transitions. [b]DeferAreaAssetUnload[/b] can also defer the first pass up to three times in a row on systems with at least 16000 MB RAM. [b]SkipFirstCleanupOnSaveLoad[/b] requires at least 12000 MB and keeps the post-load pass. Entering the world map keeps the first pass.
+普通切图时跳过相邻的第二遍清理。系统内存达到 16000 MB 时，还可连续最多三次延后第一遍。读档跳过第一遍需至少 12000 MB，读档后的清理保留。进入世界地图时保留第一遍。
+Deferring the first pass and skipping the save routine's GC ([b]SkipSaveGc[/b]) require valid readings below 4 GiB Unity reserved and 3 GiB Mono heap. Deferral can raise peak memory use.
+延后首遍清理或启用存档跳过强制 GC 时，还要求 Unity 已保留内存低于 4 GiB、Mono 堆低于 3 GiB 且读数有效。延后清理可能提高内存峰值。[/*]
+
+[*][b]Assets and startup / 资源与启动[/b]
+[b]FastTextureWait[/b] advances the atlas queue during texture compression waits. [b]FastReflectionProbeBake[/b] can temporarily disable VSync while baking. [b]DeferDistantReflectionProbes[/b] lets distant probes finish after loading. [b]SkipNoOpSaveUpgrades[/b] skips unrelated files when only the TabletopTweaks migration applies.
+等待贴图压缩时额外推进图集队列。反射烘焙期间可临时解除垂直同步，远处探针可在进图后继续烘焙。只有 TabletopTweaks 迁移适用时，才跳过与其无关的文件。
+Restart after changing [b]FastBlueprintLoading[/b], [b]DeferCustomNpcPortraitsScan[/b] or [b]FastCodexLibBpCache[/b]. The latter two require the corresponding mods.
+蓝图加载、CustomNpcPortraits 延迟扫描和 CodexLib 缓存去重选项修改后请重启。后两项需安装对应 Mod。[/*]
+
+[*][b]Interface and NPC models / 界面与 NPC 模型[/b]
+[b]FastCharGenAndLevelUp[/b], [b]FastFontRendering[/b] and [b]SmoothSelectionAndOvertips[/b] reduce repeated preview, scrolling, font and selection work. [b]LifecycleCleanup[/b] releases tracked subscriptions after level-up or respec. NPC model prewarming defaults to 45 m from the party or camera.
+减少开卡预览、滚动、字体和角色选择时的重复处理。升级或洗点结束后释放已跟踪的订阅。NPC 模型默认在队伍或镜头接近 45 米时预加载。
+The experimental [b]Npc.DeferPlaceholders[/b] and [b]Npc.AllPeacefulAreas[/b] options extend model deferral to returning placeholders and eligible areas beyond Drezen.
+实验项 [b]Npc.DeferPlaceholders[/b] 和 [b]Npc.AllPeacefulAreas[/b] 将模型延迟扩展到重返区域时的占位 NPC 和眷泽城以外符合条件的区域。[/*]
+
+[*][b]Merchant and corpse cleanup / 商人与尸体清理[/b]
+Disable [b]MerchantSaleCleanup[/b] before selling if you want to buy back ordinary stackable goods. Disable [b]CleanDeadCorpsesOnWorldMap[/b] before leaving if you want to return for all loot. Turning these options off later cannot restore removed items.
+若打算回购普通可堆叠杂物，请在交易前关闭 [b]MerchantSaleCleanup[/b]。若打算回来搜刮，请在离开区域前关闭 [b]CleanDeadCorpsesOnWorldMap[/b]。事后关闭无法恢复已清理物品。[/*]
+
+[*][b]Incremental GC / 增量垃圾回收[/b]
+[b]IncrementalGc[/b] defaults to a 3 ms slice on systems with at least 12000 MB RAM. It can write a setting to Wrath_Data/boot.config. Restart to apply the change. Two consecutive unclean exits after reaching the main menu in managed incremental-GC sessions trigger automatic rollback.
+默认切片 3 ms，通常需至少 12000 MB 内存。此功能可写入 Wrath_Data/boot.config，重启后生效。本 Mod 管理的增量 GC 会话若连续两次在到达主菜单后异常退出，会触发自动回退。[/*]
 [/list]
-[/*]
-[/list]
+
+[b]Troubleshooting options default to OFF / 以下排查选项默认关闭[/b]
+Use [b]LegacySaveEnchantmentTolerance[/b] only for inactive enchantment callback errors. [b]DebugReloadAreaKey[/b] lets F11 reload the area without saving first. [b]Npc.ProfileOnly[/b] records model statistics without delaying models. [b]IncrementalGcForce[/b] bypasses the RAM check.
+旧档附魔容错仅建议用于未激活附魔的回调报错。开启 F11 测试重载后，按键会直接重载当前区域，不会先存档。NPC 仅统计模式关闭模型延迟。强制增量 GC 会绕过内存门槛。
+
 [line]
-
-[size=4][b]Core Features (Default: ON) / 默认开启功能[/b][/size]
-
-[list]
-[*][b]Old-Save Speedup for TabletopTweaks ([font=Courier New]SkipNoOpSaveUpgrades[/font])[/b]: Skips rewriting unrelated save files when TTT `-117` has nothing to change.
-[b]老存档 TTT 迁移提速[/b]：读取不含 TTT 数据的存档条目时直接跳过全量解析与强制 GC。[/*]
-[*][b]Drezen NPC Models On-Demand ([font=Courier New]DeferredNpcViews[/font])[/b]: Delays 3D models for distant non-hostile NPCs on load and builds them smoothly within 45 m.
-[b]眷泽城 NPC 按需加载[/b]：延后远景非关键 NPC 模型渲染，队伍或镜头靠近 45 米自动预加载。[/*]
-[*][b]Level-Up / Respec Memory Cleanup ([font=Courier New]LifecycleCleanup[/font])[/b]: Disposes leaked UniRx subscriptions after closing character creation, respec, or level-up windows.
-[b]升级/洗点订阅清理[/b]：关闭角色升级/洗点界面后释放遗留订阅句柄，防止长局内存积累。[/*]
-[*][b]Faster Area Transitions ([font=Courier New]SkipDuplicateLoadCleanup[/font])[/b]: Skips the redundant duplicate asset-cleanup pass on normal map transitions.
-[b]跳过切图重复清理[/b]：普通区域切换跳过冗余的第二遍资源清理。[/*]
-[*][b]Sold-Item Cleanup ([font=Courier New]MerchantSaleCleanup[/font])[/b] — [color=#ff4444][b]WARNING: Purged sold stacks CANNOT be bought back![/b][/color] Removes safe, stackable player-sold junk after payment; keeps quest, unique/named, unidentified, unverified mod items, non-stackable gear, and native vendor stock.
-[b]商人售出物精简[/b] — [color=#ff4444][b]注意：被清理的可堆叠杂物无法回购！[/b][/color] 成交后精简安全普通杂物，独特/任务/未鉴定/未知 Mod 物品及原库存全部保留。[/*]
-[*][b]Session Diagnostics ([font=Courier New]Diagnostics[/font])[/b]: Writes timing & memory telemetry to [font=Courier New]Mods/PerformanceImprove/Logs/perf-*.jsonl[/font] (32 MiB cap).
-[b]会话性能诊断[/b]：记录切图、烘焙、帧率与内存统计以便自测或反馈。[/*]
-[/list]
-[line]
-
-[size=4][b]Installation & Updating / 安装与更新[/b][/size]
-
+[size=4][b]Install, update and remove / 安装、更新与卸载[/b][/size]
 [olist]
-[*]Back up your save folder / 先备份您的存档目录：
+[*]Close the game and back up your saves. 退出游戏并备份存档。
 [font=Courier New]%UserProfile%\AppData\LocalLow\Owlcat Games\Pathfinder Wrath Of The Righteous\Saved Games[/font][/*]
-[*]Drop [font=Courier New]PerformanceImprove-0.8.1.zip[/font] into Unity Mod Manager, or extract the [font=Courier New]PerformanceImprove[/font] folder into [font=Courier New]<GameDirectory>/Mods/[/font].
-将压缩包拖入 UMM 安装，或解压出 [font=Courier New]PerformanceImprove[/font] 文件夹放入 [font=Courier New]<游戏根目录>/Mods/[/font]。[/*]
-[*]Launch the game, press [b]Ctrl + F10[/b], verify version [b]0.8.1[/b], switch UI language ([font=Courier New]Auto / 简体中文 / English[/font]) if needed, and customize any options as desired.
-启动游戏按 [b]Ctrl + F10[/b] 打开 UMM，确认版本为 [b]0.8.1[/b]，可按需切换中英文界面与调整开关配置。[/*]
+[*]Move old standalone copies of WrathLifecycleFix, WrathDeferredNpcViews and WrathPerformanceLab out of Mods. Keep Settings.xml, GcGuard.json and Logs/ when updating PerformanceImprove.
+将旧独立版 WrathLifecycleFix、WrathDeferredNpcViews 和 WrathPerformanceLab 移出 Mods。更新合并版时保留 Settings.xml、GcGuard.json 与 Logs/。[/*]
+[*]Install [b]PerformanceImprove-0.9.0.zip[/b] through Unity Mod Manager or extract the PerformanceImprove folder into Mods/. Launch the game and press [b]Ctrl + F10[/b] to check the version and language.
+用 Unity Mod Manager 安装压缩包，或把其中的 PerformanceImprove 文件夹解压到 Mods/。进游戏按 [b]Ctrl + F10[/b] 核对版本并选择语言。[/*]
+[*]Before uninstalling, disable IncrementalGc and save the settings. Check the boot.config status in UMM, then close the game and remove Mods/PerformanceImprove.
+卸载前先关闭增量 GC 并保存设置。核对 UMM 的 boot.config 状态后，退出游戏并移除 Mods/PerformanceImprove。[/*]
 [/olist]
 
-[b]Updating / 更新：[/b]Overwrite files while keeping [font=Courier New]Settings.xml[/font], [font=Courier New]GcGuard.json[/font], and [font=Courier New]Logs/[/font] to preserve your settings.
-[b]Uninstalling / 卸载：[/b]If you enabled [font=Courier New]IncrementalGc[/font], uncheck it and click Save once before deleting [font=Courier New]Mods/PerformanceImprove[/font] so [font=Courier New]boot.config[/font] is restored cleanly.
+[b]Comparing runs / 如何对照[/b]
+Open Frame times, start a new run and walk the same route. Change one option at a time. Compare P95, P99 and long frames. A GC event on the same frame does not prove causation.
+展开「帧时间对照」，点击「结束本段并开始下一段」，重复同一路线。每次只改一个开关，比较 P95、P99 与长帧数。GC 同帧只表示同时发生。
+
+Close diagnostics to flush the last samples. Logs are local, with a default cap of 32 MiB per file. Review system details, mod lists and area names before sharing.
+关闭诊断可写出最后一段样本。日志默认每个文件上限 32 MiB，保存在本机。分享前请检查系统信息、Mod 列表与区域名称。
+[font=Courier New]Mods/PerformanceImprove/Logs/perf-*.jsonl[/font]
 
 [line]
-
-[spoiler][b]Technical Details & Changelog / 技术细节与更新日志[/b]
+[spoiler][b]Historical measurements / 旧版实测记录[/b]
+These figures come from separate earlier tests. Results vary with the save, route and mod list. The 0.8.0 notes include runs with 50–52 mods. No in-game measurements are available for 0.9.0.
+以下数字来自多次旧版试验，存档、路线和 Mod 组合各有不同。0.8.0 记录包括启用 50–52 个 Mod 的场景。0.9.0 尚无游戏内实测数据。
 [list]
-[*][b]Target Game Build:[/b] WotR v2.7.0x ([font=Courier New]Assembly-CSharp.dll[/font] SHA256 [font=Courier New]2cb7160b7154d4ffacc77b9c51b1eb26199e1294300f04fdfc073367b2ef8953[/font]).[/*]
-[*][b]Offline Checks (0.8.1):[/b] 832 checks across 7 managed suites (32 lifecycle, 135 NPC views integrated, 39 integration/L10n, 40 merchant, 35 diagnostics, 457 load cleanup, 94 GC/reflection bake) + 135 standalone NPC checks + [font=Courier New]analyze_performance_log.py --selftest[/font], all passing with 0 warnings / 0 errors.[/*]
-[*][b]0.8.1:[/b] Fixed critical [font=Courier New]LazyPlaceholderLevelUp[/font] bug where living placeholders carrying [font=Courier New]DeathOnLevelStacks[/font] buffs (such as [font=Courier New]Hurlun_DH[/font] before the Defender's Heart tavern defense) could be killed while deferred; added conservative [font=Courier New]BlueprintBuff[/font] allowlist + recursive [font=Courier New]AddFacts[/font] screening, moved [font=Courier New]OnIsInGameChanged[/font] to Prefix, replaced lagging rule [font=Courier New]OnTrigger[/font] patches with early [font=Courier New]Rulebook.AssignSource[/font] Prefix, switched temp HP guard to non-mutating [font=Courier New]Modifier[/font], re-raised [font=Courier New]IUnitInitializedHandler[/font] for [font=Courier New]DifficultyStatAdvancement[/font], and safely re-equipped deferred proficiency-gated gear.[/*]
-[*][b]0.8.0:[/b] Added [font=Courier New]FastCharGenAndLevelUp[/font] (preview batching, VirtualList stationary-drag/UP-scroll visible-buffer fix, wheel hover debounce & phase [font=Courier New]OnPointerExit[/font] suppression, [font=Courier New]DetachView[/font] cleanup, and [font=Courier New]InfoSectionVM[/font] semantic dedup); [font=Courier New]FastFontRendering[/font] (36px/2048px dynamic TMP atlas, [font=Courier New]FontMod[/font] cache, batch glyph load & active-font prewarm); [font=Courier New]FastBlueprintLoading[/font]; [font=Courier New]SaveGcSkip[/font]; [font=Courier New]DeferDistantReflectionProbes[/font]; SHA256 file caching; and enabled all 18 performance optimizations out of the box (safety/debug toggles remain OFF).[/*]
-[*][b]0.7.0:[/b] Added Incremental GC with [font=Courier New]GcGuard[/font] crash rollback; [font=Courier New]FastReflectionProbeBake[/font]; [font=Courier New]LazyPlaceholderLevelUp[/font]; broadened [font=Courier New]Npc.DeferPlaceholders[/font] & [font=Courier New]Npc.AllPeacefulAreas[/font] with roaming exclusions and frame/atlas backpressure throttling; [font=Courier New]DeferCustomNpcPortraitsScan[/font] & [font=Courier New]FastCodexLibBpCache[/font]; [font=Courier New]SmoothSelectionAndOvertips[/font]; [font=Courier New]CleanDeadCorpsesOnWorldMap[/font]; [font=Courier New]DeferAreaAssetUnload[/font] (16+ GB RAM); and grouped bilingual (ZH/EN) UMM settings UI.[/*]
-[*][b]0.5.4:[/b] Fixed Drezen loading-screen warmup regression via [font=Courier New]LoadingProcess.StartLoadingProcess[/font]; decoupled load sub-switches; fixed probes and CSV/JSONL logging stability.[/*]
-[*][b]0.5.3:[/b] Intercepted [font=Courier New]<UnloadUnusedAssetsCoroutine>d__*[/font] in [font=Courier New]StartLoadingProcess[/font]; added [font=Courier New]DebugReloadAreaKey[/font] and [font=Courier New]LegacySaveEnchantmentTolerance[/font].[/*]
-[*][b]0.5.2:[/b] Added [font=Courier New]SkipNoOpSaveUpgrades[/font] prefix for TabletopTweaks [font=Courier New]-117[/font] migration.[/*]
+[*][b]0.5.1–0.5.2 • TabletopTweaks[/b]
+A real 32 MB old save took 96.93 s in LoadRoutine on 0.5.1. On 0.5.2, a test copy with the -117 marker removed took 102.83 s with skipping OFF and 5.09 s with it ON. The mod skipped 333 of 338 files. A save already carrying -117 took 2.17 s.
+0.5.1 的真实旧档读档阶段耗时 96.93 秒。0.5.2 的开关对照使用去掉 -117 标记的测试副本，耗时从 102.83 秒降至 5.09 秒，跳过 333/338 个文件。已有标记的存档为 2.17 秒。[/*]
+[*][b]0.8.0 notes • Interface / 界面[/b]
+TooltipDataChanged total 4,855.1 ms (315 calls, 351.2 ms maximum) → 219.8 ms (13 calls, 91.5 ms maximum) in the wheel-scroll test. GoUp / GoDown averaged 0.066 / 0.065 ms per call. Font prewarming took 67–68 ms for 508–515 glyphs.
+滚轮测试中提示重建累计耗时从 4,855.1 ms 降至 219.8 ms。活跃字体预热 508–515 个字符耗时 67–68 ms。[/*]
+[*][b]0.8.0 notes • Loading / 读图与切图[/b]
+DLC2 transition 9.9 → 6.6 s. Save reload 11.2 → 7.9 s. First Drezen entry 17.59 → 14.73 s. World map to Drezen 13.95 → 10.49 s (24.8% lower), with peak Unity reserved memory of 2.07 GiB.
+DLC2 切图从 9.9 秒降至 6.6 秒，读档从 11.2 秒降至 7.9 秒。首次进眷泽城从 17.59 秒降至 14.73 秒，大地图返回从 13.95 秒降至 10.49 秒。[/*]
+[*][b]0.8.0 notes • Drezen / 眷泽城[/b]
+With 50 mods, BecomeUnit total fell from 7,040.3 ms to 1,499.2–1,751.7 ms (75–79% lower). The scene ran at about 54–56 FPS. Baking 68 real-time probes took 2.35–2.43 s. Eligibility rules for NPC leveling have since changed.
+启用 50 个 Mod 时，BecomeUnit 累计耗时从 7,040.3 ms 降至 1,499.2–1,751.7 ms。场景约 54–56 FPS，68 颗实时探针烘焙耗时 2.35–2.43 秒。此后延迟升级的筛选条件已有调整。[/*]
+[*][b]0.8.0 notes • Startup / 启动[/b]
+Buffering a 228 MB blueprint pack took 67–202 ms. Caching 18–19 encyclopedia tag groups took 37–73 ms. The deferred CustomNpcPortraits scan took about 22 ms when opening its menu. CodexLib loaded 31,649 blueprints in 2.27–3.36 s.
+228 MB 蓝图包缓冲耗时 67–202 ms，百科标签缓存耗时 37–73 ms。首次打开 CustomNpcPortraits 菜单时补扫约 22 ms，CodexLib 加载 31,649 条蓝图耗时 2.27–3.36 秒。[/*]
+[/list][/spoiler]
+
+[spoiler][b]Version history / 版本记录[/b]
+Reference build • 2.7.0x • Assembly-CSharp.dll SHA256
+[font=Courier New]2cb7160b7154d4ffacc77b9c51b1eb26199e1294300f04fdfc073367b2ef8953[/font]
+[list]
+[*][b]0.9.0[/b] Civilian and combat checks, independent spellbook optimization, optional progression panel fast path, loading and memory safeguards, lightweight diagnostics and segmented frame comparisons. 平民与战前检查、法术书独立开关、可选进展页优化、加载与内存保护、轻量诊断和帧时间分段对照。[/*]
+[*][b]0.8.1[/b] Added checks for negative levels and other dangerous initial effects, earlier restoration and temporary HP protection. 加强负向等级等初始效果筛查，提前恢复等级并保护临时生命值。[/*]
+[*][b]0.8.0[/b] Character previews, scrolling, dynamic fonts, blueprint loading, save GC and distant probes. 开卡预览、滚动、字体、蓝图加载、存档 GC 与远距探针优化。[/*]
+[*][b]0.7.0[/b] Incremental GC, NPCs, reflections, startup, corpse cleanup and bilingual settings. 增量 GC、NPC、反射、启动、尸体清理与双语设置。[/*]
+[*][b]0.5.4[/b] Drezen warmup, independent loading options and log fixes. 眷泽城预热、加载子开关与日志修正。[/*]
+[*][b]0.5.3[/b] Loading manager hook, F11 reload and legacy enchantment tolerance. 改在加载管理器拦截，新增 F11 与旧档附魔容错。[/*]
+[*][b]0.5.2[/b] TabletopTweaks migration shortcut. 跳过无效的 TabletopTweaks 迁移。[/*]
 [/list][/spoiler]

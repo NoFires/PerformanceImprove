@@ -1,49 +1,57 @@
-# 诊断日志（PerformanceImprove 0.4.0）
+# 诊断日志与帧时间对照（PerformanceImprove 0.9.0 合并版）
 
-给玩家（或自己）用的一页说明：打开游戏、做几个固定动作、把日志发回来。日志用于分析卡顿发生在哪一步，不是崩溃报告，也不包含存档内容。
+按 Ctrl + F10 打开 UMM → PerformanceImprove →「高级、兼容性与诊断工具」。新配置默认开启 `Diagnostics`，`DiagnosticsLightweight` 默认关闭。升级时沿用已有设置。
 
-## 日志在哪
-
-`Mods/PerformanceImprove/Logs/perf-<yyyyMMdd-HHmmss>.jsonl`
-
-一次游戏进程一个文件，退出游戏后写入完成。默认开启、默认 32 MiB 上限（达到上限后停止写入，其他功能日志不受影响）。UMM 面板会显示当前会话的日志路径。
-
-## 记录了什么
-
-| 记录 | 内容 |
+| 目标 | 选择 |
 |---|---|
-| `session` | Mod 版本、游戏/Unity 版本、系统、内存、`Assembly-CSharp` SHA256、已装 Mod 清单（Id@版本，是否启用）、采样设置 |
-| `probes` | 本次成功挂载的探针数量；`missing` 列出该游戏版本上没找到的类型/方法（换版本时第一时间看这条） |
-| `copy` | 每次预览复制：总耗时、法术书数、已学法术数、`add_known` 次数、其中“已学过又被加一次”的 `add_known_duplicate`、`add_special`、`add_base_level`、各段耗时、`learn_ms`、重复比例 `redundant_share`、当时区域 |
-| `timing` | 每 15 秒窗口的聚合：方法、调用次数、总耗时、最大耗时、异常数 |
-| `loading` / `loading_start` | 加载阶段结束：阶段类型、耗时、区域 |
-| `memory` | 每 15 秒与加载开始时的进程内存、GC 计数、Unity 分配/保留、Mono 堆 |
+| 比较跑图、卡顿、读档和内存 | 打开「轻量诊断」，保留帧时间、加载阶段、内存与会话信息。 |
+| 排查升级、开卡、法术书、列表或反射烘焙 | 关闭「轻量诊断」，额外采集方法计时、法术书复制与反射探针烘焙。两轮对照应使用同一模式。 |
+| 停止采集 | 关闭「记录性能诊断日志」。预览法术书优化 `SpellbookCopyFast`（默认开）和进展页优化 `FastProgressionPanel`（默认关）各有独立开关。 |
 
-`timing` 覆盖的方法：`UnitHelper.CreatePreview/Copy/CopyFacts/CopyItems`、`LevelUpController` 的构造/Start/UpdatePreview/Commit/Stop/ApplyLevelUpActions、`UnitProgressionVM` 的构造/RefreshData、`ClassProgressionVM`/`ProgressionVM` 构造、`CharGenVM`、`CharGenFeatureSelectorStateVM`、`CharacterInfoVM`、`AreaDataStash`、`SceneLoader.MatchStateWithScene/LoadSceneEntities`、`ResourcesLibrary.CleanupLoadedCache`、`BundlesLoadService.RequestBundle`。
+## 找到本次日志
 
-## 怎么采一份有用的日志
+面板显示当前路径。每次开始诊断会新建 `Mods/PerformanceImprove/Logs/perf-<年月日>-<时分秒>-<六位标识>.jsonl`。诊断开启时切换轻量模式也会另开文件，面板分段从头计数。其他模块的 `npc-*.csv`、`lifecycle-*.csv`、`merchant-*.csv` 单独记录。
 
-1. 进游戏，读一个**有高级别角色**的存档（20 级左右最能体现复制成本）。
-2. 打开角色信息面板 → 进阶页，停留两秒，关闭。
-3. 升一级：选职业、改两次选择、提交。
-4. 打开新建角色/洗点界面，随便选几步再退出。
-5. 从大地图进入眷泽城，等完全读完。
-6. 找商人卖几堆可堆叠物品。
-7. 正常退出游戏（让文件写完），把 `Logs` 下本次的 `perf-*.jsonl` 发回来。
+- `DiagnosticsSampleSeconds` 默认 15 秒，最小 2 秒，控制周期内存采样和详细模式的方法统计。帧时间按约 60 秒的窗口汇总。结束分段或关闭诊断时还会写出未满窗口的数据。
+- `DiagnosticsMaxMegabytes` 默认每个文件 32 MiB，最小 1 MiB。达到上限或持续写入失败时停止写入，面板提示原因。此时面板帧时间仍可累计。要继续记录，检查磁盘空间和目录写入权限后关闭再开启诊断。
+- 日志保存在本机，包含系统信息、Mod 列表、区域及场景名。分享前可先检查这些内容。采集本身不需要上传存档。
 
-做 A/B 时：先按上面做一遍（`SpellbookCopyFast` 关），再在面板打开该开关、重启游戏、用同一存档做**同样**动作，得到第二份日志。两份一起发。
+## 采一次可比较的样本
 
-## 分析
+1. 固定游戏版本、Mod 组合、存档、路线和画质。等第一次预热完成后，展开「帧时间对照」，点「结束本段并开始下一段」，再开始动作。
+2. 跑图时走同一路线，加载时分别记录普通切图与读档，详见[清理条件与测试方法](load-cleanup.md)。测开卡时用同一角色，依次打开进展页、切换职业或专长、重复同一段滚动，再关闭界面。
+3. 每次只改一个开关。比较帧时间可以在同一日志内分段，面板显示当前段和上一段。诊断开启时，切换法术书复制优化 `SpellbookCopyFast` 会自动结束当前段，在同一文件开始下一段，无需再点分段按钮。比较其他开关的帧时间时可手动分段。
+4. 比较法术书、方法或加载耗时请用两个独立日志，分析脚本按整份文件汇总这些记录。先设定待测开关再启用诊断，记下每轮设置和操作。
+5. 最后一轮结束时关闭诊断，让剩余样本写入文件。记录异常、明显卡顿的操作和大致发生时间。检查文件开头的版本和缺失探针，再比较结果。
 
+## 生成报告
+
+在仓库根目录运行以下命令。将示例路径换成本次文件，支持单个或多个日志。省略 `--out` 可直接在终端查看报告。
+
+```powershell
+python scripts/analyze_performance_log.py --selftest
+python scripts/analyze_performance_log.py "A.jsonl" "B.jsonl" --out report.md
 ```
-python scripts/analyze_performance_log.py <日志.jsonl> [更多日志...] --out report.md
-```
 
-输出：会话环境、每次复制的耗时分布（均值/中位/P95/最大）、重复 `AddKnown` 比例与可节省时间估算、按方法聚合的耗时表、加载阶段表、内存首末与峰值、缺失探针清单。可一次传多份日志做并排比较。
+先看相同场景的 P95、P99、最慢帧和每分钟长帧数，再核对样本时长与帧数。脚本用 1 ms 直方图估算分位数，落入 ≥1000 ms 桶时取最慢帧。旧日志或直方图不完整时只显示窗口 P99 最大值。长帧与 GC 同帧仅表示同时发生。
 
-## 边界
+**增量 GC 对照**需要分别重启并采集开启和关闭时的日志，以 `session.gc_incremental` 的实际状态分组。每个文件算一轮，合并该文件所有 `ingame` 分段，排除菜单和加载。版本、游戏程序集、启用的 Mod 及版本、诊断模式、采样间隔、法术书开关应一致。各组内的 GC 切片应一致，游戏中帧窗口的 GC 设置也应与会话相符。文件缺失、解析失败、旧日志缺字段、合并多个会话、分段间更改法术书开关或样本无效时，脚本保留可读统计并说明无法判定的原因。
 
-- 日志只做观测；除默认关闭的 `SpellbookCopyFast` 外不改变游戏行为。
-- 不记录存档内容、角色名或对话文本。
-- 探针按方法名挂载，游戏版本不同可能缺失；缺失项会写在 `probes` 记录里，分析脚本会提示。
-- 写日志失败只停日志，不影响游戏。
+脚本将每个开启轮次与关闭轮次的均值比较。每分钟 ≥250 ms 的帧数、每分钟 ≥50 ms 帧的总耗时均应不增加，平均帧时增幅不超过 3%。还要另查进程私有内存峰值增幅是否在 10% 以内、是否闪退。单项通过无法证明所有场景都更快。
+
+## 字段速查
+
+每行是一个 JSON 对象，`t` 是本次诊断开始后的秒数，`k` 是记录类型。
+
+| `k` | 含义 |
+|---|---|
+| `session` | 游戏、Unity、Mod 版本，程序集哈希，系统信息，采样设置，诊断模式，增量 GC 与启动配置状态。`skip_known_readd` 记录会话开始时法术书复制优化是否实际启用，补丁安装失败时为 `false`。 |
+| `probes` | `count` 是**缺失项数**，具体原因见 `missing`。0 表示所选模式没有报告缺失。 |
+| `segment` / `frames` | 新段标记中的 `skip_known_readd` 记录该段开始时法术书复制优化的实际状态。帧时间按 `ingame`、`loading`、`menu` 分桶，含帧数、时长、`bins_ms`、分位数、长帧及 GC 计数。 |
+| `loading_start` / `loading` | 加载开始标记，以及阶段切换或异常时记录的阶段类型、耗时、区域和异常。比较阶段耗时用 `loading.ms`。 |
+| `memory` | 定时、加载开始及分段时采样。进程私有内存、工作集、Unity 分配和保留、Mono 堆等以字节记录。进程读数为零时参考 Unity 与 Mono 指标。 |
+| `copy`（详细） | 一次外层法术书复制的耗时、重复与实际跳过的添加次数。`add_known` 包含跳过的请求，`add_known_duplicate` 与 `add_known_skipped` 含义不同。重复比例不能直接换算成实测收益。 |
+| `timing`（详细） | 方法的调用次数、总耗时、最长耗时和异常数。嵌套调用可能重复计时。 |
+| `probe_bake`（详细） | 反射探针的场景、数量、分辨率、分帧模式、垂直同步与烘焙耗时。 |
+
+2026-10-22 的会话分析（仓库 `docs/runtime-diagnostics-20261022.md`）使用合并版 0.4.0，当时的开关和字段以原始记录为准。独立版 WrathPerformanceLab 使用另一套目录与文件格式，见独立版诊断说明（仓库 `docs/diagnostic-mod.md`）。

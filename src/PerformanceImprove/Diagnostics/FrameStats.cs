@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
+using System.Text;
 
 namespace PerformanceImprove.Diagnostics
 {
@@ -16,7 +18,10 @@ namespace PerformanceImprove.Diagnostics
         internal readonly int Frames;
         internal readonly double Seconds;
         internal readonly double AvgMs;
+        internal readonly double P50Ms;
+        internal readonly double P95Ms;
         internal readonly double P99Ms;
+        internal readonly string Histogram;
         internal readonly double WorstMs;
         internal readonly int Over50;
         internal readonly int Over100;
@@ -25,32 +30,23 @@ namespace PerformanceImprove.Diagnostics
         internal readonly int LongWithGc;
         internal readonly int Gc0Delta;
 
-        internal FrameSummary(
-            string bucketName,
-            int frames,
-            double seconds,
-            double avgMs,
-            double p99Ms,
-            double worstMs,
-            int over50,
-            int over100,
-            int over250,
-            double msInOver50,
-            int longWithGc,
-            int gc0Delta)
+        internal FrameSummary(string bucketName, FrameBucketStats stats, string histogram = null)
         {
             BucketName = bucketName;
-            Frames = frames;
-            Seconds = seconds;
-            AvgMs = avgMs;
-            P99Ms = p99Ms;
-            WorstMs = worstMs;
-            Over50 = over50;
-            Over100 = over100;
-            Over250 = over250;
-            MsInOver50 = msInOver50;
-            LongWithGc = longWithGc;
-            Gc0Delta = gc0Delta;
+            Frames = stats.Frames;
+            Seconds = stats.TotalMs / 1000.0;
+            AvgMs = Frames > 0 ? stats.TotalMs / Frames : 0.0;
+            P50Ms = stats.PercentileMs(0.5);
+            P95Ms = stats.PercentileMs(0.95);
+            P99Ms = stats.PercentileMs(0.99);
+            Histogram = histogram;
+            WorstMs = stats.WorstMs;
+            Over50 = stats.Over50;
+            Over100 = stats.Over100;
+            Over250 = stats.Over250;
+            MsInOver50 = stats.MsInOver50;
+            LongWithGc = stats.LongWithGc;
+            Gc0Delta = stats.Gc0Delta;
         }
     }
 
@@ -116,22 +112,16 @@ namespace PerformanceImprove.Diagnostics
 
         internal FrameSummary SnapshotAndReset(string bucketName)
         {
-            double avg = Frames > 0 ? TotalMs / Frames : 0.0;
-            double seconds = TotalMs / 1000.0;
-            double p99 = PercentileMs(0.99);
-            var summary = new FrameSummary(
-                bucketName,
-                Frames,
-                seconds,
-                avg,
-                p99,
-                WorstMs,
-                Over50,
-                Over100,
-                Over250,
-                MsInOver50,
-                LongWithGc,
-                Gc0Delta);
+            // Only serialize occupied bins on a log flush, never on the per-frame or UI path.
+            var histogram = new StringBuilder();
+            for (int i = 0; i < bins.Length; i++)
+            {
+                if (bins[i] == 0) continue;
+                if (histogram.Length > 0) histogram.Append(',');
+                histogram.Append(i.ToString(CultureInfo.InvariantCulture)).Append(':')
+                    .Append(bins[i].ToString(CultureInfo.InvariantCulture));
+            }
+            var summary = new FrameSummary(bucketName, this, histogram.ToString());
 
             Frames = 0;
             TotalMs = 0.0;
@@ -160,12 +150,31 @@ namespace PerformanceImprove.Diagnostics
             new FrameBucketStats(),
             new FrameBucketStats()
         };
+        private readonly FrameBucketStats[] totals = { new FrameBucketStats(), new FrameBucketStats(), new FrameBucketStats() };
+        private readonly FrameSummary[] previous = new FrameSummary[BucketNames.Length];
+        internal int Segment { get; private set; } = 1;
         private bool windowStarted;
         private double windowStart;
 
         internal FrameAggregator(double windowSeconds = DefaultWindowSeconds)
         {
             this.windowSeconds = Math.Max(1.0, windowSeconds);
+        }
+
+        internal FrameSummary Snapshot(FrameBucket bucket) =>
+            new FrameSummary(BucketNames[(int)bucket], totals[(int)bucket]);
+
+        internal FrameSummary Previous(FrameBucket bucket) => previous[(int)bucket];
+
+        // Called after flushing any partial log window so no row spans two measurements.
+        internal void NextSegment()
+        {
+            for (int i = 0; i < totals.Length; i++)
+            {
+                previous[i] = Snapshot((FrameBucket)i);
+                totals[i] = new FrameBucketStats();
+            }
+            Segment++;
         }
 
         internal void Add(double nowSeconds, double frameMs, int gcDelta, FrameBucket bucket)
@@ -177,6 +186,7 @@ namespace PerformanceImprove.Diagnostics
                 windowStart = nowSeconds;
             }
             buckets[(int)bucket].Add(frameMs, gcDelta);
+            totals[(int)bucket].Add(frameMs, gcDelta);
         }
 
         internal List<FrameSummary> FlushIfDue(double nowSeconds, bool force)

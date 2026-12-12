@@ -18,6 +18,7 @@ namespace PerformanceImprove
         public bool DeferredNpcViews = true;
         public bool MerchantSaleCleanup = true;
         public bool Diagnostics = true;
+        public bool DiagnosticsLightweight = false;
         public bool SkipDuplicateLoadCleanup = true;
         public bool SkipFirstCleanupOnSaveLoad = true;
         // Skip the TabletopTweaks -117 JSON migration when the file has no TabletopTweaks type names.
@@ -48,6 +49,7 @@ namespace PerformanceImprove
         public bool DeferAreaAssetUnload = true;
         // CharGen & Level-Up: batch redundant UpdatePreview rebuilds and reuse recommendation markers.
         public bool FastCharGenAndLevelUp = true;
+        public bool FastProgressionPanel = false;
         // Runtime/Level-Up fonts: skip O(N^2) runtime kerning rescans on CJK fonts, use 2048@42px atlases, and cache FontMod.
         public bool FastFontRendering = true;
         // Startup (16+ GB for full pack buffer): compiled factories, TypeId cache, in-memory bbp pack & tag cache.
@@ -69,6 +71,7 @@ namespace PerformanceImprove
 
     public static class Main
     {
+        internal static readonly string Title = "PerformanceImprove " + typeof(Main).Assembly.GetName().Version.ToString(3);
         internal const string LifecycleOwner = "PerformanceImprove.Lifecycle";
         internal const string NpcOwner = "PerformanceImprove.NpcViews";
         private static UnityModManager.ModEntry entry;
@@ -115,20 +118,26 @@ namespace PerformanceImprove
                 LoadFeature.ConfigureSkipSaveGc(configuration.SkipSaveGc);
                 LoadFeature.ConfigureDistantReflectionBake(configuration.DeferDistantReflectionProbes);
                 diagnostics = new Diagnostics.ProbeHost(entry, configuration.DiagnosticsSampleSeconds, configuration.DiagnosticsMaxMegabytes)
-                { SkipKnownReadd = configuration.SpellbookCopyFast };
+                { Lightweight = configuration.DiagnosticsLightweight };
+                bool SetDiagnostics(bool value)
+                {
+                    if (value) diagnostics.SkipKnownReadd = features.Spellbook.Active;
+                    return diagnostics.SetEnabled(value);
+                }
                 features = new FeatureGroup(
                     new FeatureSlot(() => Lifecycle.Initialize(entry, LifecycleOwner, "lifecycle-"), value => Lifecycle.Toggle(entry, value),
                         () => Lifecycle.Unload(entry), delta => Lifecycle.Update(entry, delta)),
                     new FeatureSlot(() => NpcViews.Initialize(entry, NpcOwner, configuration.Npc, "npc-"), value => NpcViews.Toggle(entry, value),
                         () => NpcViews.Unload(entry), delta => NpcViews.Update(entry, delta)),
                     new FeatureSlot(() => MerchantCleanup.Initialize(entry), MerchantCleanup.Toggle, MerchantCleanup.Unload, _ => { }),
-                    new FeatureSlot(() => diagnostics.Install(), value => diagnostics.SetEnabled(value),
-                        () => { diagnostics.Unload(); return true; }, delta => diagnostics.Tick(delta)),
-                    new FeatureSlot(() => LoadFeature.Initialize(entry), LoadFeature.Toggle, LoadFeature.Unload, _ => LoadFeature.Tick()));
-                if (!features.Enable(configuration.LifecycleCleanup, configuration.DeferredNpcViews, configuration.MerchantSaleCleanup, configuration.Diagnostics, AnyLoadFeatureEnabled(configuration)))
+                    new FeatureSlot(() => SetDiagnostics(true), SetDiagnostics, diagnostics.Unload, delta => diagnostics.Tick(delta)),
+                    new FeatureSlot(() => LoadFeature.Initialize(entry), LoadFeature.Toggle, LoadFeature.Unload, _ => LoadFeature.Tick()),
+                    new FeatureSlot(SpellbookCopy.Install, SpellbookCopy.Toggle, SpellbookCopy.Unload, _ => { }),
+                    new FeatureSlot(FastProgression.Install, FastProgression.Toggle, FastProgression.Unload, _ => { }));
+                if (!EnableFeatures())
                     throw new InvalidOperationException("No selected performance feature could initialize");
                 entry.OnToggle = Toggle;
-                entry.OnUnload = _ => { GcTuning.Main.Unload(); return features.Unload(); };
+                entry.OnUnload = _ => { if (!features.Unload()) return false; GcTuning.Main.Unload(); return true; };
                 entry.OnUpdate = (_, delta) =>
                 {
                     features.Tick(delta);
@@ -138,7 +147,9 @@ namespace PerformanceImprove
                 entry.OnGUI = GUI;
                 entry.OnSaveGUI = e => { configuration.Save(e); GcTuning.Main.OnSettingsSaved(configuration); };
                 ReportErrors();
-                entry.Logger.Log("PerformanceImprove 0.8.1: lifecycle cleanup, deferred NPC views, stackable player sale cleanup, area-load cleanup skip, save-upgrade fast path, incremental GC, fast probe bake (+ distant deferral), lazy placeholder level-up, startup mod opts, selection/overtip fix, world-map corpse cleanup, smart area unload deferral, fast chargen/level-up & scrolling, fast font rendering, fast blueprint loading, save GC skip, bilingual UI, session diagnostics.");
+                entry.Logger.Log(Title + " loaded. Spellbook=" + features.Spellbook.Active +
+                    ", progression panel=" + features.Progression.Active + ", diagnostics=" +
+                    (!features.Diagnostics.Active ? "off" : diagnostics.Lightweight ? "lightweight" : "detailed") + ".");
                 return true;
             }
             catch (Exception ex)
@@ -167,10 +178,14 @@ namespace PerformanceImprove
             }
         }
 
+        private static bool EnableFeatures() => features.Enable(configuration.LifecycleCleanup, configuration.DeferredNpcViews,
+            configuration.MerchantSaleCleanup, configuration.Diagnostics, AnyLoadFeatureEnabled(configuration),
+            configuration.SpellbookCopyFast, configuration.FastProgressionPanel);
+
         private static bool Toggle(UnityModManager.ModEntry _, bool value)
         {
-            GcTuning.Main.OnToggleMod(value, configuration);
-            bool result = value ? features.Enable(configuration.LifecycleCleanup, configuration.DeferredNpcViews, configuration.MerchantSaleCleanup, configuration.Diagnostics, AnyLoadFeatureEnabled(configuration)) : features.Disable();
+            bool result = value ? EnableFeatures() : features.Disable();
+            if (result) GcTuning.Main.OnToggleMod(value, configuration);
             ReportErrors(); return result;
         }
 
@@ -181,7 +196,9 @@ namespace PerformanceImprove
             if (features?.Npc.Error != null) entry.Logger.Log("NPC views: " + features.Npc.Error);
             if (features?.Merchant.Error != null) entry.Logger.Log("Merchant cleanup: " + features.Merchant.Error);
             if (features?.LoadCleanup.Error != null) entry.Logger.Log("Load cleanup: " + features.LoadCleanup.Error);
-            if (features?.Diagnostics.Error != null) entry.Logger.Log("Diagnostics: " + features.Diagnostics.Error);
+            if (features?.Diagnostics.Error != null) entry.Logger.Log("Diagnostics: " + (diagnostics?.LastError ?? features.Diagnostics.Error));
+            if (features?.Spellbook.Error != null) entry.Logger.Log("Spellbook: " + features.Spellbook.Error);
+            if (features?.Progression.Error != null) entry.Logger.Log("Progression panel: " + features.Progression.Error);
             if (diagnostics != null && diagnostics.Missing.Count > 0)
                 entry.Logger.Log("Diagnostics: " + diagnostics.Missing.Count + " probe(s) unavailable on this game build.");
         }

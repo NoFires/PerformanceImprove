@@ -36,20 +36,21 @@ namespace PerformanceImprove.Diagnostics
 
         private static StreamWriter Open(string path, bool append)
         {
-            var stream = new FileStream(path, append ? FileMode.Append : FileMode.Create, FileAccess.Write, FileShare.ReadWrite);
-            return new StreamWriter(stream, new UTF8Encoding(false)) { AutoFlush = true };
+            var stream = new FileStream(path, append ? FileMode.Append : FileMode.CreateNew, FileAccess.Write, FileShare.ReadWrite);
+            return new StreamWriter(stream, new UTF8Encoding(false)) { NewLine = "\n" };
         }
 
         internal void Write(double elapsedSeconds, string kind, params object[] pairs)
         {
             if (pairs == null || pairs.Length % 2 != 0) throw new ArgumentException("field pairs", nameof(pairs));
+            if (closed || LimitReached) return;
             string line = Format(elapsedSeconds, kind, pairs);
             lock (gate)
             {
                 if (closed || LimitReached) return;
                 try
                 {
-                    WriteCore(line);
+                    WriteCore(line, kind);
                 }
                 catch (Exception ex)
                 {
@@ -60,7 +61,9 @@ namespace PerformanceImprove.Diagnostics
                     {
                         try { writer?.Dispose(); } catch { }
                         writer = Open(Path, true);
-                        WriteCore(line);
+                        bytes = writer.BaseStream.Length;
+                        WriteCore(line, kind);
+                        Failure = null;
                     }
                     catch (Exception retry)
                     {
@@ -71,7 +74,7 @@ namespace PerformanceImprove.Diagnostics
             }
         }
 
-        private void WriteCore(string line)
+        private void WriteCore(string line, string kind)
         {
             long size = Encoding.UTF8.GetByteCount(line) + 1;
             if (bytes + size > maxBytes)
@@ -81,6 +84,8 @@ namespace PerformanceImprove.Diagnostics
                 return;
             }
             writer.WriteLine(line);
+            // FlushTimings flushes its entire sampling window together.
+            if (kind != "timing") writer.Flush();
             bytes += size;
             Records++;
         }
@@ -91,11 +96,12 @@ namespace PerformanceImprove.Diagnostics
             var sb = new StringBuilder(192);
             sb.Append('{');
             sb.Append("\"t\":").Append(safeSeconds.ToString("0.###", CultureInfo.InvariantCulture));
-            sb.Append(",\"k\":").Append(Quote(kind));
+            sb.Append(",\"k\":");
+            AppendQuoted(sb, kind);
             for (int i = 0; i < pairs.Length; i += 2)
             {
                 sb.Append(',');
-                sb.Append(Quote(Convert.ToString(pairs[i], CultureInfo.InvariantCulture)));
+                AppendQuoted(sb, Convert.ToString(pairs[i], CultureInfo.InvariantCulture));
                 sb.Append(':');
                 AppendValue(sb, pairs[i + 1]);
             }
@@ -117,14 +123,20 @@ namespace PerformanceImprove.Diagnostics
                 case float number:
                     sb.Append(float.IsNaN(number) || float.IsInfinity(number) ? "null" : ((double)number).ToString("0.###", CultureInfo.InvariantCulture));
                     return;
-                default: sb.Append(Quote(Convert.ToString(value, CultureInfo.InvariantCulture))); return;
+                default: AppendQuoted(sb, Convert.ToString(value, CultureInfo.InvariantCulture)); return;
             }
         }
 
         internal static string Quote(string text)
         {
-            if (text == null) return "null";
-            var sb = new StringBuilder(text.Length + 2);
+            var sb = new StringBuilder();
+            AppendQuoted(sb, text);
+            return sb.ToString();
+        }
+
+        private static void AppendQuoted(StringBuilder sb, string text)
+        {
+            if (text == null) { sb.Append("null"); return; }
             sb.Append('"');
             foreach (char c in text)
             {
@@ -142,7 +154,6 @@ namespace PerformanceImprove.Diagnostics
                 }
             }
             sb.Append('"');
-            return sb.ToString();
         }
 
         internal void Flush()

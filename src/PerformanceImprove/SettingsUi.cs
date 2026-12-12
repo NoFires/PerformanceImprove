@@ -1,4 +1,5 @@
 using System;
+using PerformanceImprove.Diagnostics;
 using UnityEngine;
 using UnityModManagerNet;
 using LoadFeature = PerformanceImprove.LoadCleanup.Main;
@@ -13,6 +14,7 @@ namespace PerformanceImprove
         private static bool expandNpc = true;
         private static bool expandRuntime = true;
         private static bool expandAdvanced;
+        private static bool expandFrames;
 
         private static GUISkin cachedSkin;
         private static GUIStyle titleStyle;
@@ -40,6 +42,11 @@ namespace PerformanceImprove
             bool zh = L10n.CurrentIsChinese(config);
 
             DrawHeader(config, currentLang, zh);
+            if (diagnostics?.Active == true)
+            {
+                GUILayout.Space(4f);
+                DrawMeasurements(diagnostics, zh);
+            }
             GUILayout.Space(4f);
             DrawLoadingSection(config, zh, syncLoadSlot);
             GUILayout.Space(4f);
@@ -49,6 +56,38 @@ namespace PerformanceImprove
             GUILayout.Space(4f);
             DrawAdvancedSection(config, features, diagnostics, zh, syncLoadSlot);
             DrawErrorsSection(features, zh);
+        }
+
+        private static void DrawMeasurements(ProbeHost diagnostics, bool zh)
+        {
+            FrameAggregator frames = diagnostics.Frames;
+            GUILayout.BeginVertical(UnityEngine.GUI.skin.box);
+            DrawSectionHeader(ref expandFrames, L10n.Format("frames.title", zh, frames.Segment));
+            if (expandFrames)
+            {
+                GUILayout.Label(L10n.Get("frames.help", zh), hintStyle);
+                for (int i = 0; i < 3; i++)
+                {
+                    FrameBucket bucket = (FrameBucket)i;
+                    FrameSummary now = frames.Snapshot(bucket);
+                    FrameSummary last = frames.Previous(bucket);
+                    if (now.Frames == 0 && last.Frames == 0) continue;
+                    GUILayout.Label(L10n.Get("frames." + now.BucketName, zh), subHeaderStyle);
+                    if (now.Frames > 0) DrawFrameSummary(now, frames.Segment, zh, statusStyle);
+                    if (last.Frames > 0) DrawFrameSummary(last, frames.Segment - 1, zh, hintStyle);
+                }
+                if (GUILayout.Button(L10n.Get("frames.next", zh), GUILayout.ExpandWidth(false)))
+                    diagnostics.NextSegment();
+                if (diagnostics.LimitReached)
+                    GUILayout.Label(diagnostics.WriteError ?? L10n.Get("sec.adv.diagnostics.limit", zh), errorStyle);
+            }
+            GUILayout.EndVertical();
+        }
+
+        private static void DrawFrameSummary(FrameSummary s, int segment, bool zh, GUIStyle style)
+        {
+            GUILayout.Label(L10n.Format("frames.stats", zh, segment, s.Seconds, s.Frames / s.Seconds, s.P50Ms,
+                s.P95Ms, s.P99Ms, s.WorstMs, s.Over50, s.LongWithGc), style);
         }
 
         private static void EnsureStyles()
@@ -299,6 +338,10 @@ namespace PerformanceImprove
                 if (lazyPlaceholder != config.LazyPlaceholderLevelUp)
                     ApplyLoadToggle(ref config.LazyPlaceholderLevelUp, lazyPlaceholder, v => LoadFeature.ConfigureLazyPlaceholderLevelUp(v), syncLoadSlot);
                 GUILayout.Label(L10n.Get("sec.npc.lazy_levelup.hint", zh), hintStyle);
+                if (config.LazyPlaceholderLevelUp && features.LoadCleanup.Active && !LoadCleanup.LazyPlaceholderLevelUp.HasPatch)
+                    GUILayout.Label(L10n.Get("sec.npc.lazy_levelup.unavailable", zh), errorStyle);
+                else if (LoadCleanup.LazyPlaceholderLevelUp.LivingSuspended)
+                    GUILayout.Label(L10n.Get("sec.npc.lazy_levelup.suspended", zh), errorStyle);
 
                 if (config.LazyPlaceholderLevelUp ||
                     LoadFeature.DeferredPlaceholderUnits > 0 ||
@@ -314,7 +357,9 @@ namespace PerformanceImprove
                                 LoadFeature.DeferredPlaceholderHidden,
                                 LoadFeature.DeferredPlaceholderDead,
                                 LoadFeature.DeferredPlaceholderHub,
-                                LoadFeature.MaterializedPlaceholderUnits),
+                                LoadFeature.MaterializedPlaceholderUnits,
+                                LoadCleanup.LazyPlaceholderLevelUp.ProtectedLiving,
+                                LoadFeature.LazyPlaceholderFaults),
                             statusStyle);
                     });
                 }
@@ -382,6 +427,13 @@ namespace PerformanceImprove
                             statusStyle);
                     });
                 }
+
+                GUILayout.Space(4f);
+
+                bool progression = GUILayout.Toggle(config.FastProgressionPanel, L10n.Get("sec.runtime.progression.label", zh));
+                if (progression != config.FastProgressionPanel && (!features.Enabled || features.Progression.Set(progression)))
+                    config.FastProgressionPanel = progression;
+                GUILayout.Label(L10n.Format("sec.runtime.progression.hint", zh, FastProgression.Skipped), hintStyle);
 
                 GUILayout.Space(4f);
 
@@ -485,12 +537,12 @@ namespace PerformanceImprove
                 GUILayout.Label(L10n.Format("sec.adv.fast_texture.hint", zh, LoadFeature.PumpedTextures), hintStyle);
 
                 bool fastSpell = GUILayout.Toggle(config.SpellbookCopyFast, L10n.Get("sec.adv.spellbook_fast.label", zh));
-                if (fastSpell != config.SpellbookCopyFast)
+                if (fastSpell != config.SpellbookCopyFast && (!features.Enabled || features.Spellbook.Set(fastSpell)))
                 {
                     config.SpellbookCopyFast = fastSpell;
-                    if (diagnostics != null) diagnostics.SkipKnownReadd = fastSpell;
+                    if (diagnostics != null) diagnostics.SkipKnownReadd = features.Spellbook.Active;
                 }
-                GUILayout.Label(L10n.Get("sec.adv.spellbook_fast.hint", zh), hintStyle);
+                GUILayout.Label(L10n.Format("sec.adv.spellbook_fast.hint", zh, SpellbookCopy.Skipped), hintStyle);
 
                 GUILayout.Space(4f);
 
@@ -498,9 +550,16 @@ namespace PerformanceImprove
                 bool diagnosticsOn = GUILayout.Toggle(config.Diagnostics, L10n.Get("sec.adv.diagnostics.label", zh));
                 if (diagnosticsOn != config.Diagnostics && (!features.Enabled || features.Diagnostics.Set(diagnosticsOn)))
                     config.Diagnostics = diagnosticsOn;
+                bool light = GUILayout.Toggle(config.DiagnosticsLightweight, L10n.Get("sec.adv.light.label", zh));
+                if (light != config.DiagnosticsLightweight && (!features.Diagnostics.Active || features.Diagnostics.Set(false)))
+                {
+                    config.DiagnosticsLightweight = diagnostics.Lightweight = light;
+                    if (features.Enabled && config.Diagnostics) features.Diagnostics.Set(true);
+                }
+                GUILayout.Label(L10n.Get("sec.adv.light.hint", zh), hintStyle);
                 if (diagnostics != null && diagnostics.LogPath != null)
                 {
-                    string limitTag = diagnostics.LimitReached ? L10n.Get("sec.adv.diagnostics.limit", zh) : string.Empty;
+                    string limitTag = diagnostics.LimitReached ? (diagnostics.WriteError ?? L10n.Get("sec.adv.diagnostics.limit", zh)) : string.Empty;
                     DrawIndented(() =>
                     {
                         GUILayout.Label(L10n.Format("sec.adv.diagnostics.path", zh, diagnostics.LogPath, limitTag), statusStyle);
@@ -540,7 +599,9 @@ namespace PerformanceImprove
                 features.Npc.Error == null &&
                 features.LoadCleanup.Error == null &&
                 features.Merchant.Error == null &&
-                features.Diagnostics.Error == null)
+                features.Diagnostics.Error == null &&
+                features.Spellbook.Error == null &&
+                features.Progression.Error == null)
                 return;
 
             GUILayout.Space(4f);
@@ -551,6 +612,8 @@ namespace PerformanceImprove
             if (features.LoadCleanup.Error != null) GUILayout.Label(L10n.Get("err.load", zh) + ": " + features.LoadCleanup.Error, errorStyle);
             if (features.Merchant.Error != null) GUILayout.Label(L10n.Get("err.merchant", zh) + ": " + features.Merchant.Error, errorStyle);
             if (features.Diagnostics.Error != null) GUILayout.Label(L10n.Get("err.diag", zh) + ": " + features.Diagnostics.Error, errorStyle);
+            if (features.Spellbook.Error != null) GUILayout.Label(L10n.Get("sec.adv.spellbook_fast.label", zh) + ": " + features.Spellbook.Error, errorStyle);
+            if (features.Progression.Error != null) GUILayout.Label(L10n.Get("sec.runtime.progression.label", zh) + ": " + features.Progression.Error, errorStyle);
             GUILayout.EndVertical();
         }
 

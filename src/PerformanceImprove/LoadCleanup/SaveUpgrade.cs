@@ -1,6 +1,8 @@
 using System;
 using System.Collections;
+using System.Linq;
 using System.Reflection;
+using System.Text.RegularExpressions;
 using System.Threading;
 using HarmonyLib;
 using Kingmaker.EntitySystem.Persistence;
@@ -17,8 +19,8 @@ namespace PerformanceImprove.LoadCleanup
     /// and calls GC.Collect() once per file. A save created while that mod was disabled does not
     /// record version -117, so every load re-runs the migration over all files.
     ///
-    /// The upgrader only rewrites $type strings matching "TabletopTweaks". When the JSON text does
-    /// not contain that substring at all, the transformation is provably a no-op, so the parse,
+    /// The upgrader only rewrites decoded $type strings ending in "TabletopTweaks". When neither
+    /// literal nor escaped forms occur, the transformation is a no-op, so the parse,
     /// rewrite and forced GC can be skipped without changing any game data. If any other upgrader
     /// applies, or the file does contain the marker, the original method runs unchanged.
     ///
@@ -31,6 +33,8 @@ namespace PerformanceImprove.LoadCleanup
         internal const string Owner = "PerformanceImprove.LoadCleanup.SaveUpgrade";
         internal const string TabletopUpgraderTypeName = "TabletopTweaks.Core.SaveUpgrades.TabletopTweaksMigration";
         internal const string Marker = "TabletopTweaks";
+        private static readonly Regex EscapedMarker = new Regex(
+            string.Concat(Marker.Select(c => $@"(?:{c}|(?i:\\u{(int)c:x4}))")));
 
         private static Harmony harmony;
         private static UnityModManager.ModEntry entry;
@@ -118,7 +122,15 @@ namespace PerformanceImprove.LoadCleanup
         /// <summary>Pure skip decision, also used by the offline checks.</summary>
         internal static bool ShouldSkip(string json, bool onlyTabletopUpgraders)
         {
-            return onlyTabletopUpgraders && json != null && json.IndexOf(Marker, StringComparison.Ordinal) < 0;
+            if (!onlyTabletopUpgraders || json == null || json.IndexOf(Marker, StringComparison.Ordinal) >= 0) return false;
+            // Before the first escaped letter the marker is literal. Each later letter takes at most six characters.
+            for (int i = 0; (i = json.IndexOf(@"\u00", i, StringComparison.Ordinal)) >= 0; i += 4)
+            {
+                int start = Math.Max(0, i - Marker.Length + 1);
+                int length = Math.Min(json.Length - start, i - start + Marker.Length * 6);
+                if (EscapedMarker.Match(json, start, length).Success) return false;
+            }
+            return true;
         }
 
         internal static bool IsTabletopUpgraderName(string fullName)
@@ -142,9 +154,7 @@ namespace PerformanceImprove.LoadCleanup
 
         private static bool UpgradePrefix(SaveInfo saveInfo, string fileName, string json, ref string __result)
         {
-            if (!Enabled || !RuntimeOn || json == null) return true;
-            // Cheap check first: most files never mention TabletopTweaks at all.
-            if (json.IndexOf(Marker, StringComparison.Ordinal) >= 0) return true;
+            if (!Enabled || !RuntimeOn || !ShouldSkip(json, onlyTabletopUpgraders: true)) return true;
             if (!OnlyTabletopUpgraders(saveInfo, fileName)) return true;
             __result = json;
             long files = Interlocked.Increment(ref SkippedFiles);

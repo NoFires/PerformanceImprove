@@ -24,7 +24,7 @@ namespace PerformanceImprove.LoadCleanup
     /// 3. Pre-batches multiple unseen dynamic glyphs inside <c>TMP_Text.ParseInputText</c> into a single
     ///    <c>TMP_FontAsset.TryAddCharacters(uint[], ...)</c> call instead of per-character font loads
     ///    and full-atlas texture uploads, and prewarms class/archetype glyphs when CharGen builds its list.
-    /// 4. Caches FontMod <c>FontMapper.GetFontMapped</c> lookups by instance ID and deduplicates
+    /// 4. Caches FontMod <c>FontMapper.GetFontMapped</c> lookups by weak asset identity and deduplicates
     ///    unchanged <c>encounteredFonts.json</c> writes on scene load/unload.
     /// </summary>
     internal static class FastFontRendering
@@ -41,17 +41,16 @@ namespace PerformanceImprove.LoadCleanup
 
         private sealed class MapperCache
         {
-            internal readonly Dictionary<int, TMP_FontAsset> IdToMapped = new Dictionary<int, TMP_FontAsset>();
-            internal int LastSavedCount = -1;
+            internal ConditionalWeakTable<TMP_FontAsset, TMP_FontAsset> Mapped = new ConditionalWeakTable<TMP_FontAsset, TMP_FontAsset>();
+            internal HashSet<string> SavedNames;
         }
 
         private static readonly object PatchLock = new object();
         private static readonly object ActiveFontsLock = new object();
-        private static readonly ConditionalWeakTable<object, MapperCache> MapperCaches =
+        private static ConditionalWeakTable<object, MapperCache> MapperCaches =
             new ConditionalWeakTable<object, MapperCache>();
         private static readonly List<WeakReference<TMP_FontAsset>> ActiveDynamicFonts =
             new List<WeakReference<TMP_FontAsset>>();
-        private static readonly HashSet<int> ActiveDynamicFontIds = new HashSet<int>();
 
         [ThreadStatic] private static bool batchingGlyphs;
         [ThreadStatic] private static List<uint> scratchBatch;
@@ -65,11 +64,6 @@ namespace PerformanceImprove.LoadCleanup
         private static object sdfaaRenderMode;
         private static FieldInfo glyphIndexListField;
         private static FieldInfo newlyAddedGlyphsField;
-        private static FieldInfo tmpTextField;
-        private static FieldInfo tmpFontAssetField;
-        private static FieldInfo tmpIsRichTextField;
-        private static FieldInfo tmpFontStyleField;
-        private static FieldInfo tmpInputSourceField;
         private static FieldInfo missingUnicodesField;
         private static FieldInfo classPhaseClassesField;
         private static FieldInfo classItemDisplayNameField;
@@ -307,14 +301,14 @@ namespace PerformanceImprove.LoadCleanup
         private static void InstallTextBatchPatch()
         {
             MethodInfo parseInputText = AccessTools.DeclaredMethod(typeof(TMP_Text), "ParseInputText", Type.EmptyTypes);
-            tmpTextField = AccessTools.Field(typeof(TMP_Text), "m_text");
-            tmpFontAssetField = AccessTools.Field(typeof(TMP_Text), "m_fontAsset");
-            tmpIsRichTextField = AccessTools.Field(typeof(TMP_Text), "m_isRichText");
-            tmpFontStyleField = AccessTools.Field(typeof(TMP_Text), "m_fontStyle");
-            tmpInputSourceField = AccessTools.Field(typeof(TMP_Text), "m_inputSource");
+            Type inputSource = AccessTools.Field(typeof(TMP_Text), "m_inputSource")?.FieldType;
             missingUnicodesField = AccessTools.Field(typeof(TMP_FontAsset), "m_MissingUnicodesFromFontFile");
 
-            if (parseInputText != null && tmpTextField != null && tmpFontAssetField != null && tmpInputSourceField != null)
+            if (parseInputText != null && inputSource?.IsEnum == true && Enum.GetUnderlyingType(inputSource) == typeof(int) &&
+                AccessTools.Field(typeof(TMP_Text), "m_text")?.FieldType == typeof(string) &&
+                AccessTools.Field(typeof(TMP_Text), "m_fontAsset")?.FieldType == typeof(TMP_FontAsset) &&
+                AccessTools.Field(typeof(TMP_Text), "m_isRichText")?.FieldType == typeof(bool) &&
+                AccessTools.Field(typeof(TMP_Text), "m_fontStyle")?.FieldType == typeof(FontStyles))
             {
                 harmony.Patch(
                     parseInputText,
@@ -346,12 +340,14 @@ namespace PerformanceImprove.LoadCleanup
         internal static bool Configure(bool value)
         {
             Enabled = value;
+            if (!value) ReleaseCaches();
             return true;
         }
 
         internal static bool Toggle(bool runtimeOn)
         {
             RuntimeOn = runtimeOn;
+            if (!runtimeOn) ReleaseCaches();
             return true;
         }
 
@@ -368,11 +364,6 @@ namespace PerformanceImprove.LoadCleanup
             sdfaaRenderMode = null;
             glyphIndexListField = null;
             newlyAddedGlyphsField = null;
-            tmpTextField = null;
-            tmpFontAssetField = null;
-            tmpIsRichTextField = null;
-            tmpFontStyleField = null;
-            tmpInputSourceField = null;
             missingUnicodesField = null;
             classPhaseClassesField = null;
             classItemDisplayNameField = null;
@@ -382,16 +373,20 @@ namespace PerformanceImprove.LoadCleanup
             fontModDefaultMappingProp = null;
             fontModDataModelAssetProp = null;
             batchingGlyphs = false;
-            lock (ActiveFontsLock)
-            {
-                ActiveDynamicFonts.Clear();
-                ActiveDynamicFontIds.Clear();
-            }
+            ReleaseCaches();
+        }
+
+        private static void ReleaseCaches()
+        {
+            MapperCaches = new ConditionalWeakTable<object, MapperCache>();
+            scratchBatch = null;
+            scratchSeen = null;
+            lock (ActiveFontsLock) ActiveDynamicFonts.Clear();
         }
 
         private static bool ShouldSkipKerning(TMP_FontAsset fontAsset)
         {
-            if (fontAsset == null || glyphIndexListField == null) return false;
+            if (!Enabled || !RuntimeOn || fontAsset == null || glyphIndexListField == null) return false;
             try
             {
                 if (!(glyphIndexListField.GetValue(fontAsset) is List<uint> glyphs)) return false;
@@ -495,13 +490,13 @@ namespace PerformanceImprove.LoadCleanup
         private static void TrackActiveDynamicFont(TMP_FontAsset fontAsset)
         {
             if (!IsDynamicFontWithSource(fontAsset)) return;
-            int id = fontAsset.GetInstanceID();
             lock (ActiveFontsLock)
             {
-                if (!ActiveDynamicFontIds.Add(id)) return;
                 for (int i = ActiveDynamicFonts.Count - 1; i >= 0; i--)
                 {
-                    if (!ActiveDynamicFonts[i].TryGetTarget(out TMP_FontAsset existing) || existing == null)
+                    if (ActiveDynamicFonts[i].TryGetTarget(out TMP_FontAsset existing) && ReferenceEquals(existing, fontAsset))
+                        return;
+                    if (existing == null)
                         ActiveDynamicFonts.RemoveAt(i);
                 }
                 if (ActiveDynamicFonts.Count < 16)
@@ -517,24 +512,17 @@ namespace PerformanceImprove.LoadCleanup
             seen.Clear();
         }
 
-        private static void ParseInputTextPrefix(object __instance)
+        private static void ParseInputTextPrefix(int ___m_inputSource, string ___m_text, object ___m_fontAsset,
+            bool ___m_isRichText, int ___m_fontStyle)
         {
-            if (!Enabled || !RuntimeOn || batchingGlyphs || __instance == null ||
-                tmpTextField == null || tmpFontAssetField == null || tmpInputSourceField == null)
-            {
-                return;
-            }
+            if (!Enabled || !RuntimeOn || batchingGlyphs) return;
+            // Only TextInputBox and TextString read m_text. Harmony loads the enum fields without boxing.
+            if (___m_inputSource != 0 && ___m_inputSource != 3) return;
+            if (string.IsNullOrEmpty(___m_text) || ___m_text.Length < MinBatchGlyphThreshold) return;
 
             try
             {
-                int inputSource = Convert.ToInt32(tmpInputSourceField.GetValue(__instance));
-                // TextInputBox (0) and TextString (3) populate from m_text in ParseInputText.
-                if (inputSource != 0 && inputSource != 3) return;
-
-                string text = tmpTextField.GetValue(__instance) as string;
-                if (string.IsNullOrEmpty(text) || text.Length < MinBatchGlyphThreshold) return;
-
-                TMP_FontAsset primary = tmpFontAssetField.GetValue(__instance) as TMP_FontAsset;
+                TMP_FontAsset primary = ___m_fontAsset as TMP_FontAsset;
                 TMP_FontAsset target = ResolveDynamicFontAsset(primary);
                 if (target == null) return;
 
@@ -545,21 +533,19 @@ namespace PerformanceImprove.LoadCleanup
 
                 Dictionary<uint, TMP_Character> primaryLookup = ReferenceEquals(primary, target) ? null : primary.characterLookupTable;
                 HashSet<uint> missingSet = missingUnicodesField?.GetValue(target) as HashSet<uint>;
-                bool isRichText = tmpIsRichTextField != null && (bool)tmpIsRichTextField.GetValue(__instance);
-                FontStyles style = tmpFontStyleField != null ? (FontStyles)tmpFontStyleField.GetValue(__instance) : FontStyles.Normal;
 
                 EnsureScratchBuffers(out List<uint> batch, out HashSet<uint> seen);
                 int collected = CollectMissingUnicodesCore(
-                    text,
-                    isRichText,
-                    style,
+                    ___m_text,
+                    ___m_isRichText,
+                    (FontStyles)___m_fontStyle,
                     primaryLookup,
                     targetLookup,
                     missingSet,
                     null,
                     batch,
                     seen,
-                    0);
+                    MaxPrewarmBatchSize);
                 if (collected < MinBatchGlyphThreshold)
                 {
                     batch.Clear();
@@ -847,6 +833,7 @@ namespace PerformanceImprove.LoadCleanup
                     {
                         if (method.DeclaringType != mapperType) continue;
                         if (method.Name == "SetFontMapping" ||
+                            method.Name == "RemoveFontMapping" ||
                             method.Name == "SetIgnored" ||
                             method.Name == "ToggleIgnored" ||
                             method.Name == "LoadFontMappings")
@@ -869,7 +856,8 @@ namespace PerformanceImprove.LoadCleanup
                     {
                         harmony.Patch(
                             saveEncountered,
-                            prefix: new HarmonyMethod(typeof(FastFontRendering), nameof(FontModSaveEncounteredPrefix)) { priority = Priority.First });
+                            prefix: new HarmonyMethod(typeof(FastFontRendering), nameof(FontModSaveEncounteredPrefix)) { priority = Priority.First },
+                            postfix: new HarmonyMethod(typeof(FastFontRendering), nameof(FontModSaveEncounteredPostfix)) { priority = Priority.Last });
                     }
 
                     FontModPatched = true;
@@ -881,36 +869,33 @@ namespace PerformanceImprove.LoadCleanup
             }
         }
 
-        private static bool FontModGetMappedPrefix(object __instance, TMP_FontAsset gameFont, ref TMP_FontAsset __result, out int __state)
+        private static bool FontModGetMappedPrefix(object __instance, TMP_FontAsset gameFont, ref TMP_FontAsset __result,
+            out ConditionalWeakTable<TMP_FontAsset, TMP_FontAsset> __state)
         {
-            __state = 0;
+            __state = null;
             if (!Enabled || !RuntimeOn || __instance == null || gameFont == null) return true;
 
-            int id = gameFont.GetInstanceID();
-            MapperCache cache = MapperCaches.GetOrCreateValue(__instance);
-            TMP_FontAsset cached;
-            lock (cache.IdToMapped)
+            var mapped = MapperCaches.GetOrCreateValue(__instance).Mapped;
+            if (mapped.TryGetValue(gameFont, out var cached) && cached != null)
             {
-                if (cache.IdToMapped.TryGetValue(id, out cached) && cached != null)
-                {
-                    __result = cached;
-                    Interlocked.Increment(ref FontMapCacheHits);
-                    return false;
-                }
+                __result = cached;
+                Interlocked.Increment(ref FontMapCacheHits);
+                return false;
             }
 
-            __state = id;
+            __state = mapped;
             return true;
         }
 
-        private static void FontModGetMappedPostfix(object __instance, TMP_FontAsset __result, int __state)
+        private static void FontModGetMappedPostfix(TMP_FontAsset gameFont, TMP_FontAsset __result,
+            ConditionalWeakTable<TMP_FontAsset, TMP_FontAsset> __state)
         {
-            if (__state == 0 || __instance == null || __result == null) return;
+            if (__state == null || gameFont == null || __result == null) return;
             TrackActiveDynamicFont(__result);
-            MapperCache cache = MapperCaches.GetOrCreateValue(__instance);
-            lock (cache.IdToMapped)
+            lock (__state)
             {
-                cache.IdToMapped[__state] = __result;
+                __state.Remove(gameFont);
+                __state.Add(gameFont, __result);
             }
         }
 
@@ -918,52 +903,44 @@ namespace PerformanceImprove.LoadCleanup
         {
             if (__instance == null) return;
             if (MapperCaches.TryGetValue(__instance, out MapperCache cache))
-            {
-                lock (cache.IdToMapped)
-                {
-                    cache.IdToMapped.Clear();
-                }
-            }
+                cache.Mapped = new ConditionalWeakTable<TMP_FontAsset, TMP_FontAsset>();
         }
 
-        private static int ReadEncounteredCount(object mapper)
+        private static HashSet<string> ReadEncounteredNames(object mapper)
         {
-            if (mapper == null || encounteredFontNamesProp == null) return -1;
-            try
-            {
-                if (encounteredFontNamesProp.GetValue(mapper, null) is ICollection<string> set)
-                    return set.Count;
-            }
-            catch { }
-            return -1;
+            try { return encounteredFontNamesProp?.GetValue(mapper, null) as HashSet<string>; }
+            catch { return null; }
         }
 
         private static void FontModLoadEncounteredPostfix(object __instance)
         {
-            if (__instance == null) return;
-            int count = ReadEncounteredCount(__instance);
-            if (count >= 0)
-            {
-                MapperCache cache = MapperCaches.GetOrCreateValue(__instance);
-                cache.LastSavedCount = count;
-            }
+            if (__instance == null || !Enabled || !RuntimeOn) return;
+            FontModInvalidateCachePostfix(__instance);
+            var names = ReadEncounteredNames(__instance);
+            if (names != null) MapperCaches.GetOrCreateValue(__instance).SavedNames = new HashSet<string>(names);
         }
 
-        private static bool FontModSaveEncounteredPrefix(object __instance)
+        private static bool FontModSaveEncounteredPrefix(object __instance, out HashSet<string> __state)
         {
+            __state = null;
             if (__instance == null || !Enabled || !RuntimeOn) return true;
-            int currentCount = ReadEncounteredCount(__instance);
-            if (currentCount < 0) return true;
+            var names = ReadEncounteredNames(__instance);
+            if (names == null) return true;
 
-            MapperCache cache = MapperCaches.GetOrCreateValue(__instance);
-            if (ShouldSkipRedundantFontSave(Enabled, RuntimeOn, cache.LastSavedCount, currentCount))
+            var saved = MapperCaches.GetOrCreateValue(__instance).SavedNames;
+            if (saved != null && ShouldSkipRedundantFontSave(Enabled, RuntimeOn, saved.Count, names.Count) && saved.SetEquals(names))
             {
                 Interlocked.Increment(ref SkippedFontDiskSaves);
                 return false;
             }
 
-            cache.LastSavedCount = currentCount;
+            __state = new HashSet<string>(names);
             return true;
+        }
+
+        private static void FontModSaveEncounteredPostfix(object __instance, HashSet<string> __state)
+        {
+            if (__state != null) MapperCaches.GetOrCreateValue(__instance).SavedNames = __state;
         }
 
         private static void RecordFault(string source, Exception ex)

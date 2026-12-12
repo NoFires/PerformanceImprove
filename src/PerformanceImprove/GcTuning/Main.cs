@@ -50,7 +50,8 @@ namespace PerformanceImprove.GcTuning
             guardPath = Path.Combine(modEntry.Path, "GcGuard.json");
             guard = CrashGuard.Load(guardPath);
 
-            GuardOutcome outcome = CrashGuard.OnLoad(guard, RuntimeIsIncremental);
+            RefreshBootState();
+            GuardOutcome outcome = CrashGuard.OnLoad(guard, RuntimeIsIncremental, BootStateKind);
             if (outcome == GuardOutcome.Rollback)
             {
                 // Mark this recovery process non-incremental in guard state so a subsequent crash
@@ -133,7 +134,7 @@ namespace PerformanceImprove.GcTuning
         internal static void ApplyLiveSlice(int sliceMs)
         {
             int clamped = BootConfig.ClampSliceMs(sliceMs);
-            if (!RuntimeIsIncremental) return;
+            if (!RuntimeIsIncremental || BootStateKind != BootStateKind.Ours) return;
             try
             {
                 GarbageCollector.incrementalTimeSliceNanoseconds = (ulong)clamped * 1_000_000UL;
@@ -179,14 +180,11 @@ namespace PerformanceImprove.GcTuning
                 {
                     int slice = BootConfig.ClampSliceMs(config.IncrementalGcSliceMs);
                     config.IncrementalGcSliceMs = slice;
-                    if (RuntimeIsIncremental) ApplyLiveSlice(slice);
-
                     if (state.Kind == BootStateKind.None)
                     {
                         OwnershipRecord newRecord;
                         byte[] updated = BootConfig.Add(original, slice, out newRecord);
-                        BootConfig.WriteAtomic(bootPath, original, updated);
-                        BootConfig.SaveOwnership(bootPath, newRecord);
+                        BootConfig.WriteOwned(bootPath, original, updated, newRecord);
                         BootStateKind = BootStateKind.Ours;
                         BootConfiguredValue = slice;
                         BootStateLabel = "ours:" + slice.ToString(CultureInfo.InvariantCulture);
@@ -208,8 +206,7 @@ namespace PerformanceImprove.GcTuning
                         {
                             OwnershipRecord newRecord;
                             byte[] updated = BootConfig.UpdateValue(original, ownership, slice, out newRecord);
-                            BootConfig.WriteAtomic(bootPath, original, updated);
-                            BootConfig.SaveOwnership(bootPath, newRecord);
+                            BootConfig.WriteOwned(bootPath, original, updated, newRecord);
                             BootConfiguredValue = slice;
                             BootStateLabel = "ours:" + slice.ToString(CultureInfo.InvariantCulture);
                         }
@@ -220,6 +217,7 @@ namespace PerformanceImprove.GcTuning
                         // External or Multiple: strictly read-only.
                         PendingRestart = false;
                     }
+                    ApplyLiveSlice(slice);
                 }
                 else
                 {
@@ -293,6 +291,8 @@ namespace PerformanceImprove.GcTuning
             }
             catch (Exception ex)
             {
+                BootStateKind = BootStateKind.None;
+                BootConfiguredValue = null;
                 LastError = ex.Message;
                 BootStateLabel = "error";
             }

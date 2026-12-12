@@ -14,7 +14,7 @@ namespace PerformanceImprove
         { this.initialize = initialize; this.toggle = toggle; this.unload = unload; this.update = update; }
         internal bool Set(bool value)
         {
-            if (value == Active) return true;
+            if (value == Active) { Error = null; return true; }
             try
             {
                 bool ok = value && !Initialized ? initialize() : toggle(value);
@@ -39,35 +39,41 @@ namespace PerformanceImprove
 
     internal sealed class FeatureGroup
     {
-        internal readonly FeatureSlot Lifecycle, Npc, Merchant, Diagnostics, LoadCleanup;
+        internal readonly FeatureSlot Lifecycle, Npc, Merchant, Diagnostics, LoadCleanup, Spellbook, Progression;
         internal bool Enabled { get; private set; }
-        internal FeatureGroup(FeatureSlot lifecycle, FeatureSlot npc, FeatureSlot merchant = null, FeatureSlot diagnostics = null, FeatureSlot loadCleanup = null)
-        { Lifecycle = lifecycle; Npc = npc; Merchant = merchant; Diagnostics = diagnostics; LoadCleanup = loadCleanup; }
-        internal bool Enable(bool lifecycle, bool npc, bool merchant = false, bool diagnostics = false, bool loadCleanup = false)
+        internal FeatureGroup(FeatureSlot lifecycle, FeatureSlot npc, FeatureSlot merchant = null, FeatureSlot diagnostics = null,
+            FeatureSlot loadCleanup = null, FeatureSlot spellbook = null, FeatureSlot progression = null)
+        { Lifecycle = lifecycle; Npc = npc; Merchant = merchant; Diagnostics = diagnostics; LoadCleanup = loadCleanup; Spellbook = spellbook; Progression = progression; }
+        internal bool Enable(bool lifecycle, bool npc, bool merchant = false, bool diagnostics = false, bool loadCleanup = false,
+            bool spellbook = false, bool progression = false)
         {
-            // Telemetry first so initialization of the other features is captured in the log.
-            bool d = !diagnostics || (Diagnostics?.Set(true) ?? false);
+            // The session header records the actual replay patch state, including failed installs.
+            if (spellbook) Spellbook?.Set(true);
+            if (diagnostics) Diagnostics?.Set(true);
             // The load-cleanup patch has no dependency on the other features; install it before any area load starts.
-            bool e = !loadCleanup || (LoadCleanup?.Set(true) ?? false);
-            bool a = !lifecycle || Lifecycle.Set(true);
-            bool b = !npc || Npc.Set(true);
-            bool c = !merchant || (Merchant?.Set(true) ?? false);
+            if (loadCleanup) LoadCleanup?.Set(true);
+            if (lifecycle) Lifecycle.Set(true);
+            if (npc) Npc.Set(true);
+            if (merchant) Merchant?.Set(true);
+            if (progression) Progression?.Set(true);
             // One feature may remain usable if another's runtime layout is incompatible.
-            Enabled = (!lifecycle && !npc && !merchant && !loadCleanup) || Lifecycle.Active || Npc.Active || Merchant?.Active == true || LoadCleanup?.Active == true;
-            return d && Enabled && (a || b || c || e);
+            Enabled = !(lifecycle || npc || merchant || diagnostics || loadCleanup || spellbook || progression) ||
+                Lifecycle.Active || Npc.Active || Merchant?.Active == true || LoadCleanup?.Active == true ||
+                Spellbook?.Active == true || Progression?.Active == true || Diagnostics?.Active == true;
+            return Enabled;
         }
         internal bool Disable()
         {
             // NPC models need restoration before any ownership metadata or lifecycle hooks are dropped.
             if (!Npc.Set(false) || !(Merchant?.Set(false) ?? true) || !(LoadCleanup?.Set(false) ?? true) || !Lifecycle.Set(false)) return false;
             // Stop observation last so the teardown above is still recorded.
-            Diagnostics?.Set(false);
+            if (Spellbook?.Set(false) == false || Progression?.Set(false) == false || Diagnostics?.Set(false) == false) return false;
             Enabled = false; return true;
         }
         internal bool Unload()
         {
             if (!Npc.Unload() || !(Merchant?.Unload() ?? true) || !(LoadCleanup?.Unload() ?? true) || !Lifecycle.Unload()) return false;
-            Diagnostics?.Unload();
+            if (Spellbook?.Unload() == false || Progression?.Unload() == false || Diagnostics?.Unload() == false) return false;
             Enabled = false; return true;
         }
         internal void Tick(float delta) { if (Enabled) { Lifecycle.Tick(delta); Npc.Tick(delta); Merchant?.Tick(delta); LoadCleanup?.Tick(delta); Diagnostics?.Tick(delta); } }

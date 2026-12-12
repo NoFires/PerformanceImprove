@@ -1,12 +1,51 @@
-# 区域加载中的重复资源清理（0.4.1）
+# 区域切换、读档与保存（PerformanceImprove 0.9.0 合并版）
 
-本文说明 PerformanceImprove 0.4.1 新增的 `SkipDuplicateLoadCleanup`：在**非读档**的区域切换中，跳过 `Game.LoadArea` 注册的第二次 `UnloadUnusedAssetsCoroutine`。它针对的是加载耗时，不是主菜单启动；与 `!ManyModsPerformanceFix` 的启动缓存没有重叠。
+打开 UMM（默认 Ctrl + F10）→ PerformanceImprove →「读图与切图加速」。下表为新配置的默认行为。升级会沿用 `Mods/PerformanceImprove/Settings.xml` 中已有的选择，实际启用情况以面板和 UMM 日志为准。
 
-## 1. 证据：每次普通切换都清理两次
+## 哪些清理会跳过
 
-数据来自 `Mods/PerformanceImprove/Logs/perf-20261021-233551.jsonl`（2026-10-21 第二段，3 个 Mod，用户实际操作）。
+游戏通常在切换区域时安排两次 `UnloadUnusedAssetsCoroutine`。读档时两次之间还会运行 `SaveManager.LoadRoutine`。这里的“第一遍”和“第二遍”按同一次 `Game.LoadArea` 登记的顺序计数。
 
-普通区域切换（没有 `SaveManager.LoadRoutine`）：
+| 场景 | 设置（默认开） | 生效条件与保留项 |
+|---|---|---|
+| 普通切图 | `SkipDuplicateLoadCleanup` | 仅跳过相邻的第二遍。两遍之间若登记其他加载任务，就保留第二遍。 |
+| 普通切图，目标为小地图 | `DeferAreaAssetUnload` | 还需打开上一项，系统内存 ≥ 16000 MB 且满足下方余量条件。最多连续跳过三次第一遍，下一次执行第一遍。两项同时命中时本次可能两遍都跳过。 |
+| 读档，目标为小地图 | `SkipFirstCleanupOnSaveLoad` | 系统内存 ≥ 12000 MB 且满足余量条件时才跳过第一遍。读档后的第二遍始终保留。 |
+| 保存或自动保存 | `SkipSaveGc` | 仅在支持的游戏程序集、存档协程指定恢复点且满足余量条件时，跳过该线程的一次无参 `GC.Collect()`。与增量 GC 和读档清理分别控制。 |
+
+**余量条件**要求 Unity 已保留内存低于 4 GiB、Mono 堆低于 3 GiB，且两个读数均有效并大于零。读数不可用或达到阈值时，保留第一遍和存档强制 GC。进入世界地图也保留第一遍。普通切图的第二遍仍由 `SkipDuplicateLoadCleanup` 判断。
+
+**强制卸载、卸载时自动存档**（`WhenAreaIsUnloaded`）或无法识别的加载参数会保留两遍。第三遍及以后的清理始终保留。加载管理器只识别原版清理协程的确切类型，分线程跟踪登记过程。遇到嵌套加载时保留剩余清理，退出或抛错时结束跟踪。
+
+## 其他相关选项
+
+- 默认开启的 `SkipNoOpSaveUpgrades` 只在文件适用的迁移全部为 TabletopTweaks 的 `-117` 且 JSON 不含目标标记时原样返回。普通拼写和 Unicode 转义写法都会检查，其他迁移照常运行。
+- **反射探针**。`FastReflectionProbeBake` 默认在读图时用 `AllFacesAtOnce`，符合条件时暂时解除垂直同步并在完成、停用或超时后恢复。`DeferDistantReflectionProbes` 默认单独开启，等主角或相机周围 60 米内的实时探针完成，至少等最近的 8 颗。其余可在进图后继续烘焙。探针不足或无法定位时不提前放行。
+- **角色贴图**。在「高级、兼容性与诊断工具」中，`FastTextureWait` 默认开启。只在 `AwaitTextureCompression` 的当前加载步中额外推进图集队列，排空或请求数不再下降即停。`TextureWaitBurst` 默认 4，范围 1–8，包含原调用。额外调用次数不能直接换算成节省的时间。
+- **旧存档附魔**。同一高级面板的 `LegacySaveEnchantmentTolerance` 默认关闭。遇到旧附魔未激活导致的加载异常时才考虑开启。它会跳过上下文为空时的附魔回调，建议保留原存档，排查后关闭。
+- **启动优化**。默认开启 `DeferCustomNpcPortraitsScan`、`FastCodexLibBpCache` 与 `FastBlueprintLoading`，更改后重启再测。前两项依赖对应 Mod。蓝图包整包预读还要求系统内存 ≥ 16000 MB 且包不超过 512 MiB。
+
+## 如何验证
+
+1. 在[诊断日志](diagnostics-log.md)中启用轻量模式。固定游戏版本、Mod、存档和路线，每组仅改一项。测普通切图的第二遍时先关 `DeferAreaAssetUnload`，测第一遍时保持 `SkipDuplicateLoadCleanup` 开启。
+2. 分别记录普通切图、读档、自动保存。核对面板各跳过计数的增量、`loading` 中 `UnloadUnusedAssetsCoroutine`、`LoadRoutine`、`AwaitTextureCompression` 的次数与耗时，以及实际进图时间。被跳过的清理会换成空协程，日志里可能仍有短暂的空任务。
+3. 连续切图至少四次，观察 `memory` 中 `unity_reserved`、`mono_heap` 和下一次清理耗时。延后清理可增加峰值内存或把耗时移到下次加载。若内存持续增长、出现资源异常或卡顿加重，关闭相应选项再试。
+4. `DebugReloadAreaKey` 默认关闭。开启后 F11 会直接重载当前区域，不会先存档。只用于已另存进度的普通切图测试，不能替代真实读档或跨区域测试。
+
+开发者可在配置好游戏程序集路径的仓库根目录运行离线检查。检查覆盖清理次序、内存边界、嵌套与跨线程隔离、贴图队列和 Harmony 挂载。真实加载时间、峰值内存与其他 Mod 的交互仍需在游戏中测量。
+
+```powershell
+dotnet run --project tests/PerformanceImprove.LoadChecks -c Release -p:UsePerformanceImprove=true
+```
+
+## 历史依据与实现变更
+
+以下数据来自合并版 0.4.0 的第二段会话（仓库 `docs/runtime-diagnostics-20261022.md`）（2026-10-21，`perf-20261021-233551.jsonl`，启用 3 个 Mod）。它记录了引入清理优化前的耗时。两次普通切图的第二遍清理合计约 5.67 秒，不能据此推算 0.9.0 的净收益。
+
+<details>
+<summary>查看 0.4.0 普通切图与读档的原始时间线（时刻单位为秒）</summary>
+
+两次普通切图依次为
 
 | 时刻 | 事件 | 耗时 |
 |---:|---|---:|
@@ -24,9 +63,7 @@
 | 2119.862 | #2 结束 | **2,809.5 ms** |
 | 2119.892 | `SceneLoader+<LoadAreaCoroutine>` 开始（进眷泽城，6,845 ms） | — |
 
-两次清理之间只有 `LoadingProcess` 的进度回调/空枚举器，**没有任何新资源加载**。整段日志 12 次清理合计 34,321 ms，其中这两次普通切换的第二次清理就占约 **5.67 s**。
-
-读档切换不同：`SaveManager.LoadRoutine` 在两次清理之间加载存档资源，第二次清理是有意义的：
+同一会话中的一次读档为
 
 | 时刻 | 事件 | 耗时 |
 |---:|---|---:|
@@ -34,79 +71,8 @@
 | 62.469→63.901 | `SaveManager+<LoadRoutine>` | 1,431.9 ms |
 | 63.901→66.615 | #2 | 2,712.8 ms |
 
-因此补丁只跳过 `saveInfo == null` 的普通切换，读档保留两次。
+</details>
 
-## 2. 游戏代码路径
-
-`Assembly-CSharp/Kingmaker/Game.cs`：
-
-- `LoadArea(...)`（私有六参数）在 `UnloadEntitiesCoroutine` 之后注册 **第一次** `UnloadUnusedAssetsCoroutine()`（约第 1456 行），在 `SaveManager.LoadRoutine` 之后注册 **第二次**（约第 1475 行）；`UnloadAllOnEnter` 分支还有第三次（约第 1537 行）。
-- `UnloadUnusedAssetsCoroutine()`（约第 1332 行）每次执行：`ResourcesLibrary.CleanupLoadedCache()` → `CustomPortraitsManager.Cleanup()` → `AkCallbackManager.CleanupEventCallbacks()` → `GC.Collect()` → `Resources.UnloadUnusedAssets()`，并等待异步操作完成。
-
-普通切换没有 `LoadRoutine`，两次调用在同一个同步 `LoadArea` 调用里先后创建，创建后才由 `LoadingProcess` 执行；第二次执行时没有新资源，属于重复的全量清理。
-
-## 3. 实现与安全边界
-
-- Harmony 前缀在 `Game.LoadArea` 进入时记录 `saveInfo` 是否为 null；postfix 清除状态。`LoadArea` 本身不 yield，两个清理调用在同一个同步窗口内被观察到。
-- 前缀在 `Game.UnloadUnusedAssetsCoroutine` 上计数：只跳过普通切换的**第 2 次**；第 1 次保留，`UnloadAllOnEnter` 的第 3 次保留。
-- 读档（`saveInfo != null`）不计数、不跳过。
-- `LoadArea` 提前返回、异常或被其他 Mod 跳过时，postfix 仍会清理状态；不会泄漏到下一次加载。
-- 若 `Game.LoadArea` 的六参数签名或 `UnloadUnusedAssetsCoroutine` 不存在，功能初始化失败，其他功能继续工作；不会在未知布局上强行改 IL。
-- 只跳过整段第二次清理，不改 `Resources.UnloadUnusedAssets` 的语义，不改 `CleanupLoadedCache`/GC 代码，不做 transpiler。
-
-代价：第二次清理原本可能释放第一次扫描之后才变成无人引用的少量资源；跳过会把它们留到下一次区域切换的第一次清理。功能可关闭；如果观察到加载后内存异常增长，应关闭并重新测。
-
-## 4. 与 !ManyModsPerformanceFix 的关系
-
-`!ManyModsPerformanceFix` 处理的是**启动**阶段的共享扫描：`CheatsManager`、Harmony `PatchAll`、`Assembly.GetTypes`、UMM reload 扫描、WrathPatches binder、Unity/Owlcat 类型发现、本地化标签。它不修改 `Game.LoadArea`，也没有 `UnloadUnusedAssets` 相关字符串。
-
-本功能只修改 `Game.LoadArea` / `Game.UnloadUnusedAssetsCoroutine`，两者没有重叠的 Harmony 目标，也没有共享状态。它也不改蓝图、Mod 加载或 Cheats 缓存，因此不会与 ManyMods 的缓存失效/重建逻辑冲突。
-
-## 5. 预期与验证
-
-按本轮日志，普通区域切换的第二次清理约 2.8 s；进眷泽城总时长约 17.2 s，跳过它预计省 **约 2.8 s（约 16%）**。读档切换的两次清理都保留，不受影响；所以“读档进入”不会因本功能直接变快。
-
-已做验证（2026-10-22，0.4.1 离线）：
-
-- 30 项独立检查通过：`Game.LoadArea` 六参数顺序、`saveInfo` 第 4 位、`UnloadUnusedAssetsCoroutine` 返回类型、`LoadArea` 仍有 3 个清理调用点、状态机（普通 1 留 2 跳 3 留、读档全留、重置不泄漏）、配置 XML、FeatureGroup 第五开关、程序集整合，以及 Harmony 注入参数名 `__args`/`__result`。
-- 构建 0 警告 0 错误；未启动游戏，未安装到游戏目录。
-
-尚未验证：真实 Unity 协程/加载管线中的实际节省、跳过后的内存峰值、与全 Mod 组合的交互。必须由用户操作做 A/B 后才能声称游戏内收益。
-
-## 6. A/B 方法
-
-同一存档、同一路线（例如 WorldWoundGMArea → DrezenCapital），同一游戏会话或两次重启：
-
-1. 关闭 `SkipDuplicateLoadCleanup`，做一次区域切换；记录 `perf-*.jsonl` 中 `UnloadUnusedAssets` 的次数/总耗时、`LoadAreaCoroutine`、`LoadingProcess` 总时长和切换后内存。
-2. 打开开关，重复同一路线；应只看到一次 `UnloadUnusedAssets`（普通切换），读档仍两次。
-3. 比较总加载时间、切换后 `mono_heap`/`unity_allocated`、下一次切换前的内存；若内存明显升高或出现资源缺失，关闭开关。
-
-## 7. 0.5.0 追加：贴图图集队列加速
-
-2026-10-21 日志里每次区域加载的 `AwaitTextureCompression` 是 0.84–3.35 s（6 次加载共 13.1 s）。原因在 `Game.AwaitTextureCompression`：
-
-- 循环每帧调用一次 `CharacterAtlasService.Update()`；
-- `Update()` 只取队首的**一个**请求处理（`m_Requests.RemoveAt(0)`），然后在 DXT 队列有积压时直接返回；
-- 所以队列里有 N 个角色图集请求时，光排队就要 N 帧，外加真正的压缩时间。
-
-0.5.0 的做法：在该协程运行期间（Harmony 前缀把返回的 `IEnumerator` 包一层，进入时开窗、结束即关），给 `CharacterAtlasService.Update` 加一个 postfix，每帧再调用 `Update()` 最多 `TextureWaitBurst-1` 次（默认 4 次/帧，上限 8）。门控：
-
-- 只在 `AwaitTextureCompression` 的存活期内推进，游戏其它时间不变；
-- 每次仍走同一个 FIFO 队首请求，顺序与结果不变；
-- DXT 队列有积压时 `Update()` 自己会提前返回，不会越过限流堆积压缩任务；
-- 重入保护：postfix 内部的 `Update()` 调用不会再次展开；
-- 关闭开关或整个加载清理功能时立即停止推进。
-
-代价：加载期间每帧的 CPU 峰值更高（仍在加载画面内），不改任何缓存/资源状态。真实节省取决于图集数量与 DXT 耗时占比，**未做游戏内 A/B**；下一次日志里的 `AwaitTextureCompression` 阶段时长会直接反映效果。
-
-## 8. 0.5.0 实验项：读档跳过第一次清理（默认关）
-
-读档切换的顺序是：`UnloadEntitiesCoroutine` → 清理 #1 → `SaveManager.LoadRoutine` → 清理 #2 → 区域加载。清理 #1 释放的是上一个场景遗留的资源；跳过它可以把约 2.85 s 挪到后面的清理 #2，但 #2 因此要做更多工作，净收益未经验证，内存峰值也会升高。
-
-因此该开关默认关闭，并且只对系统内存 ≥ 12000 MB 的机器生效；普通切换的第二次清理跳过不受影响。开启后如果加载后内存明显升高或出现资源缺失，请关闭并反馈日志。
-
-## 9. 0.5.3–0.5.4 实现变更与默认值更新
-
-- **清理跳过改在加载管理器生效（0.5.3–0.5.4）**：第 3 节所述的 `UnloadUnusedAssetsCoroutine` 工厂前缀在零售版中被内联进 `Game.LoadArea` 从未执行；0.5.3 起改为在 `LoadingProcess.StartLoadingProcess` 前缀按 `<UnloadUnusedAssetsCoroutine>d__*` 迭代器类型与 `State.ShouldSkip()` 计数跳过。0.5.4 移除冗余的 `UnloadPrefix` 防止非内联环境双计数，并把 `LoadAreaPostfix` 改为 void finalizer `LoadAreaFinalizer`。
-- **贴图队列加速改用 `LoadingProcess.TickLoading` 且默认关闭（0.5.1 / 0.5.4）**：第 7 节所述的工厂包装方案被运行时拒绝/内联；0.5.1 改在 `LoadingProcess.TickLoading` 读 `m_CurrentLoadingProcess` 判断 `<AwaitTextureCompression>d__*` 窗口。实测 0.5.1 A/B 无可测耗时收益，0.5.4 将 `FastTextureWait` 改为默认 `false`。
-- **与同槽子开关解耦（0.5.4）**：关闭 `SkipDuplicateLoadCleanup` 不再影响 `SkipNoOpSaveUpgrades`、`SkipFirstCleanupOnSaveLoad`、`FastTextureWait` 与 `LegacySaveEnchantmentTolerance`；五者任一开启即保持 `LoadCleanup` 宿主激活。
+- 0.4.1 最初尝试拦截清理协程工厂。当时核对的 `!ManyModsPerformanceFix` 主要优化启动扫描，未改这条加载路径。零售版存在内联，0.5.3 起改在 `LoadingProcess.StartLoadingProcess` 识别清理协程，0.5.4 移除旧拦截并使用 finalizer 清理状态。
+- 0.5.0 与 0.5.1 贴图测试（仓库 `docs/runtime-ingame-20261030.md`）记录了从包装工厂返回值改为按 `TickLoading` 判断的过程。旧测试中额外推进生效，但耗时差异落在波动范围内。0.5.0 的读档首遍跳过和 0.5.4 的贴图加速当时默认关闭。
+- 旧版 TabletopTweaks 迁移测试（仓库 `docs/runtime-saveupgrade-20261030.md`）与0.5.4 实机验证记录（仓库 `docs/runtime-verify-20261202.md`）各有独立测试条件。独立诊断版 WrathPerformanceLab 的数据格式见旧版说明（仓库 `docs/diagnostic-mod.md`）。

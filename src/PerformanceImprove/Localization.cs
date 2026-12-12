@@ -55,8 +55,8 @@ namespace PerformanceImprove
             {
                 "header.title",
                 new Entry(
-                    "PerformanceImprove 0.8.1 — 性能优化套件",
-                    "PerformanceImprove 0.8.1 — Performance Suite")
+                    Main.Title + " — 性能优化套件",
+                    Main.Title + " — Performance Suite")
             },
             {
                 "header.subtitle",
@@ -85,8 +85,8 @@ namespace PerformanceImprove
             {
                 "sec.loading.skip_dup.hint",
                 new Entry(
-                    "普通切图会连续注册两次几乎相同的资源清理；开启后跳过冗余的第二次清理（推荐开启）。",
-                    "Normal transitions queue two nearly identical cleanup passes; skipping the redundant second pass saves time (recommended).")
+                    "跳过普通切图的重复清理。强制卸载、两次清理之间有自动存档时保留两次。",
+                    "Skips duplicate cleanup on normal transitions. Both passes run for forced unloads or an autosave between passes.")
             },
             {
                 "sec.loading.skip_upgrade.label",
@@ -139,8 +139,8 @@ namespace PerformanceImprove
             {
                 "sec.loading.skip_save_first.hint",
                 new Entry(
-                    "读档末尾仍会执行第二次完整清理；内存充足（>= 12 GB）时开启可进一步缩短读档耗时。",
-                    "The final post-load cleanup still runs; skipping the initial pass speeds up save loads on >= 12 GB RAM systems.")
+                    "保留最后一次清理。仅在 Unity 保留量低于 4 GiB、Mono 堆低于 3 GiB 且读数有效时跳过第一遍。",
+                    "Always keeps the final pass. Skips the first only with valid readings below 4 GiB Unity reserved and 3 GiB Mono heap.")
             },
             {
                 "sec.loading.smart_unload.label",
@@ -151,8 +151,8 @@ namespace PerformanceImprove
             {
                 "sec.loading.smart_unload.hint",
                 new Entry(
-                    "内存充裕且 Unity 保留 < 4 GB / Mono 堆 < 3 GB 时延后普通切图卸载（最多连续 3 次，进入大地图或超阈值自动完整清理）。",
-                    "Defers normal-area asset cleanup while Reserved < 4 GB and Mono < 3 GB (up to 3 consecutive transitions; always flushes on World Map or above thresholds).")
+                    "Unity 保留内存低于 4 GiB 且 Mono 堆低于 3 GiB 时，可连续延后最多 3 次首轮卸载。进入世界地图、超限或读数无效时保留首轮。",
+                    "Defers the first unload for up to 3 transitions below 4 GiB Unity reserved and 3 GiB Mono heap. Keeps it on the World Map and when readings are high or unavailable.")
             },
             {
                 "sec.loading.smart_unload.stats",
@@ -169,8 +169,8 @@ namespace PerformanceImprove
             {
                 "sec.loading.save_gc.hint",
                 new Entry(
-                    "移除 SaveRoutine 内强制执行的同步全堆 GC，减轻快存、自动存档及退回世界地图前的卡顿；已跳过 {0} 次。",
-                    "Skips the forced synchronous GC.Collect inside SaveRoutine to smooth quicksaves and area-exit autosaves; skipped {0} times.")
+                    "仅在内存余量充足时跳过存档协程指定位置的强制 GC。内存紧张或读数不可用时保留原版 GC。已跳过 {0} 次。",
+                    "Skips the save coroutine's forced GC only with memory headroom. Keeps GC under pressure or when readings are unavailable. Skipped {0} times.")
             },
             {
                 "sec.loading.stats",
@@ -295,14 +295,24 @@ namespace PerformanceImprove
             {
                 "sec.npc.lazy_levelup.hint",
                 new Entry(
-                    "场景恢复占位 NPC 时对隐藏、尸体及脱战非敌对路人延后 AddClassLevels，并在对话/检视/入战/复活时补激活。",
-                    "Defers AddClassLevels on hidden, dead, and out-of-combat non-hostile placeholders on BecomeUnit; materializes on demand.")
+                    "和平阵营按平民筛选。职业、专长或初始状态有风险时立即按原版升级。延迟单位在转敌、攻击、施法或参战前补齐等级。",
+                    "Peaceful factions count as civilians. Risky classes, feats or initial effects level normally. Deferred units level before hostility, attacks, spellcasting or combat.")
             },
             {
                 "sec.npc.lazy_levelup.stats",
                 new Entry(
-                    "延迟升级统计：已延后 {0} 人（隐藏 {1} / 尸体 {2} / 路人 {3}）| 已补激活 {4} 人",
-                    "Lazy level-up stats: deferred {0} (hidden {1} / dead {2} / hub {3}) | materialized {4}")
+                    "已延后 {0} 人（隐藏 {1} / 尸体 {2} / 路人 {3}） | 已补齐 {4} 人 | 保护性放行 {5} 次 | 异常 {6} 次",
+                    "Deferred {0} (hidden {1} / dead {2} / crowd {3}) | Restored {4} | Native fallbacks {5} | Errors {6}")
+            },
+            {
+                "sec.npc.lazy_levelup.unavailable",
+                new Entry("当前版本未能安装职业延迟补丁，NPC 按原版升级。请查看 UMM 日志。",
+                    "Level deferral could not be installed. NPCs level normally. Check the UMM log.")
+            },
+            {
+                "sec.npc.lazy_levelup.suspended",
+                new Entry("补齐等级时出错，本次会话已暂停新的存活 NPC 延迟。请查看 UMM 日志。",
+                    "A level-up failed. New deferrals of living NPCs are paused for this session. Check the UMM log.")
             },
             {
                 "sec.runtime.title",
@@ -383,6 +393,15 @@ namespace PerformanceImprove
                     "CharGen/Level-Up stats: merged preview rebuilds {0} | reused markers {1} | skipped search rebuilds {2}")
             },
             {
+                "sec.runtime.progression.label",
+                new Entry("[实验] 加快角色进展页打开", "[Experimental] Faster character progression panel")
+            },
+            {
+                "sec.runtime.progression.hint",
+                new Entry("首次打开只构建一次进展树，关闭时释放等级订阅。已跳过 {0} 次重复刷新。",
+                    "Builds the tree once on open and releases its level subscription on close. Skipped {0} refreshes.")
+            },
+            {
                 "sec.runtime.fast_font.label",
                 new Entry(
                     "动态字体图集与字偶距优化（缓解升级/开卡中文字体卡顿）",
@@ -417,6 +436,42 @@ namespace PerformanceImprove
                 new Entry(
                     "尸体清理统计：已清理 {0} 具（跨越 {1} 个区域）| 保留特殊/带装备尸体 {2} 具",
                     "Corpse cleanup stats: removed {0} corpses across {1} areas | kept {2} with special/kept items")
+            },
+            {
+                "frames.title",
+                new Entry("帧时间对照 · 第 {0} 段", "Frame times · Run {0}")
+            },
+            {
+                "frames.help",
+                new Entry("先开始新分段，再走同一路线。当前段与上一段分别统计，帧时间越低越好。GC 同帧只表示同时发生。",
+                    "Start a run and repeat the same route. Compare it with the previous run. Lower times are better. GC overlap does not imply causation.")
+            },
+            {
+                "frames.ingame", new Entry("游戏中", "In game")
+            },
+            {
+                "frames.loading", new Entry("加载中", "Loading")
+            },
+            {
+                "frames.menu", new Entry("菜单", "Menu")
+            },
+            {
+                "frames.stats",
+                new Entry("第 {0} 段  {1:F1} 秒 · {2:F1} FPS  |  P50 / P95 / P99  {3:F1} / {4:F1} / {5:F1} ms  |  最慢 {6:F1} ms  |  ≥50 ms 共 {7} 帧，GC 同帧 {8}",
+                    "Run {0}  {1:F1} s · {2:F1} FPS  |  P50 / P95 / P99  {3:F1} / {4:F1} / {5:F1} ms  |  Worst {6:F1} ms  |  ≥50 ms {7} frames, {8} with GC")
+            },
+            {
+                "frames.next",
+                new Entry("结束本段并开始下一段", "Finish run and start next")
+            },
+            {
+                "sec.adv.light.label",
+                new Entry("轻量诊断（帧时间、内存和加载阶段）", "Lightweight diagnostics (frames, memory and loading stages)")
+            },
+            {
+                "sec.adv.light.hint",
+                new Entry("轻量模式跳过逐方法、法术书与反射探针计时。切换模式会另开日志并重置面板计时。",
+                    "Skips per-method, spellbook and reflection probe timings. Switching modes starts a new log and resets the frame display.")
             },
             {
                 "sec.adv.title",
@@ -471,8 +526,8 @@ namespace PerformanceImprove
             {
                 "sec.adv.spellbook_fast.hint",
                 new Entry(
-                    "跳过重复添加预览单位已掌握的法术，用于对比角色预览创建耗时。",
-                    "Skips re-adding spells already known by the unit during preview creation.")
+                    "仅限角色预览，关闭诊断仍可用。本次已跳过 {0} 次重复添加。",
+                    "Preview only. Works with logging off. Skipped {0} duplicate additions this session.")
             },
             {
                 "sec.adv.sub_diag",

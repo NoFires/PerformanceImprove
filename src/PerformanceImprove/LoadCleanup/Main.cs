@@ -15,12 +15,8 @@ namespace PerformanceImprove.LoadCleanup
 {
     /// <summary>
     /// Game.LoadArea registers UnloadUnusedAssetsCoroutine twice for every transition.
-    /// For a normal area transition (no SaveInfo) both are created before the new area is loaded,
-    /// so the second repeats a full CleanupLoadedCache + GC.Collect + UnloadUnusedAssets pass with
-    /// nothing new in between (2026-10-21 logs: 2.71-2.94 s per call).
-    /// For a save load the first pass runs before SaveManager.LoadRoutine and the second after it;
-    /// the first one only frees assets the second pass would free anyway, so it can be skipped on
-    /// machines with enough memory (default off, gated at 12 GB).
+    /// A normal transition may skip the second pass when no work occurs between the two.
+    /// Reads from a save always keep the final cleanup and require headroom to skip the first.
     /// </summary>
     internal static class Main
     {
@@ -148,7 +144,7 @@ namespace PerformanceImprove.LoadCleanup
             if (!value)
             {
                 consecutiveSmartSkips = 0;
-                State.End();
+                State.Reset();
             }
             return true;
         }
@@ -290,7 +286,7 @@ namespace PerformanceImprove.LoadCleanup
         internal static bool Configure(bool skipFirstOnSaveLoad)
         {
             skipSaveLoadFirst = skipFirstOnSaveLoad;
-            return ShouldSkipSaveLoadCleanup(skipFirstOnSaveLoad, SystemInfo.systemMemorySize);
+            return ShouldSkipSaveLoadCleanup(skipFirstOnSaveLoad, SafeReadSystemMemoryMb());
         }
 
         /// <summary>Pure decision used by the prefix and by the offline checks.</summary>
@@ -298,6 +294,10 @@ namespace PerformanceImprove.LoadCleanup
         {
             return configured && systemMemoryMb >= SaveLoadSkipMinimumMemoryMb;
         }
+
+        internal static bool HasMemoryHeadroom(long unityReservedMb, long monoHeapMb) =>
+            unityReservedMb > 0 && unityReservedMb < SmartUnloadMaxReservedMb &&
+            monoHeapMb > 0 && monoHeapMb < SmartUnloadMaxMonoHeapMb;
 
         internal static bool ShouldDeferNormalFirstUnload(
             bool configured,
@@ -310,9 +310,8 @@ namespace PerformanceImprove.LoadCleanup
             int consecutiveSkips) =>
             configured && skipNormalSecond && !forceUnload && !targetIsGlobalMap &&
             systemMemoryMb >= SmartUnloadMinimumMemoryMb &&
-            unityReservedMb >= 0 && unityReservedMb < SmartUnloadMaxReservedMb &&
-            monoHeapMb >= 0 && monoHeapMb < SmartUnloadMaxMonoHeapMb &&
-            consecutiveSkips < SmartUnloadMaxConsecutiveSkips;
+            HasMemoryHeadroom(unityReservedMb, monoHeapMb) &&
+            consecutiveSkips >= 0 && consecutiveSkips < SmartUnloadMaxConsecutiveSkips;
 
         internal static bool Unload()
         {
@@ -330,7 +329,7 @@ namespace PerformanceImprove.LoadCleanup
             FastBlueprintLoading.Unload();
             SaveGcSkip.Unload();
             consecutiveSmartSkips = 0;
-            State.End();
+            State.Reset();
             harmony?.UnpatchAll(Owner);
             harmony = null;
             return true;
@@ -352,7 +351,7 @@ namespace PerformanceImprove.LoadCleanup
             monoMb = Profiler.GetMonoHeapSizeLong() / (1024L * 1024L);
         }
 
-        private static void SafeReadMemoryMb(out long reservedMb, out long monoMb)
+        internal static void SafeReadMemoryMb(out long reservedMb, out long monoMb)
         {
             try
             {
@@ -367,45 +366,40 @@ namespace PerformanceImprove.LoadCleanup
 
         private static void LoadAreaPrefix(object[] __args)
         {
-            if (!enabled)
+            if (!enabled || State.Tracking || __args == null || __args.Length != LoadAreaSignature.Length ||
+                !(__args[0] is BlueprintArea targetArea) || !(__args[2] is AutoSaveMode autoSaveMode) ||
+                !Enum.IsDefined(typeof(AutoSaveMode), __args[2]) ||
+                !(__args[3] is bool forceUnload) || (__args[4] != null && !(__args[4] is SaveInfo)))
             {
                 DeadCorpseCleanup.ClearPending();
-                State.End();
+                State.BeginPasses(false, false);
                 return;
             }
-            // Args: 0=BlueprintArea, 3=bool forceUnload, 4=[CanBeNull] SaveInfo.
-            BlueprintArea targetArea = __args != null && __args.Length > 0 ? __args[0] as BlueprintArea : null;
-            bool forceUnload = __args != null && __args.Length > 3 && __args[3] is bool f && f;
-            SaveInfo saveInfo = __args != null && __args.Length > 4 ? __args[4] as SaveInfo : null;
 
+            SaveInfo saveInfo = (SaveInfo)__args[4];
             DeadCorpseCleanup.OnLoadArea(targetArea, saveInfo);
 
+            // WhenAreaIsUnloaded may run an autosave between the two cleanups.
+            if (forceUnload || autoSaveMode == AutoSaveMode.WhenAreaIsUnloaded)
+            {
+                State.BeginPasses(false, false);
+                return;
+            }
             bool isNormal = saveInfo == null;
             bool skipSecond = isNormal && skipNormalSecond;
-            bool smartFirst = false;
             bool skipFirst = false;
 
-            if (isNormal && deferAreaAssetUnload && skipSecond && !forceUnload && !(targetArea != null && targetArea.IsGlobalMap))
+            if (!targetArea.IsGlobalMap && (isNormal ? deferAreaAssetUnload && skipSecond : skipSaveLoadFirst))
             {
                 SafeReadMemoryMb(out long reservedMb, out long monoMb);
                 int sysMb = SafeReadSystemMemoryMb();
-                smartFirst = ShouldDeferNormalFirstUnload(
-                    deferAreaAssetUnload,
-                    skipNormalSecond,
-                    forceUnload,
-                    false,
-                    sysMb,
-                    reservedMb,
-                    monoMb,
-                    consecutiveSmartSkips);
-                skipFirst = smartFirst;
-            }
-            else if (!isNormal && skipSaveLoadFirst)
-            {
-                skipFirst = ShouldSkipSaveLoadCleanup(skipSaveLoadFirst, SafeReadSystemMemoryMb());
+                skipFirst = isNormal
+                    ? ShouldDeferNormalFirstUnload(deferAreaAssetUnload, skipNormalSecond, forceUnload,
+                        targetArea.IsGlobalMap, sysMb, reservedMb, monoMb, consecutiveSmartSkips)
+                    : ShouldSkipSaveLoadCleanup(skipSaveLoadFirst, sysMb) && HasMemoryHeadroom(reservedMb, monoMb);
             }
 
-            State.BeginPasses(skipFirst, skipSecond, smartFirst);
+            State.BeginPasses(skipFirst, skipSecond, isNormal && skipFirst);
         }
 
         // Void finalizer guarantees State resets even if Game.LoadArea throws.
@@ -436,7 +430,11 @@ namespace PerformanceImprove.LoadCleanup
         private static void StartProcessPrefix(ref IEnumerator process)
         {
             if (!enabled || process == null) return;
-            if (!IsCleanupProcess(process.GetType())) return;
+            if (!IsCleanupProcess(process.GetType()))
+            {
+                State.ObserveOtherProcess();
+                return;
+            }
             if (!State.ShouldSkip())
             {
                 consecutiveSmartSkips = 0;
@@ -481,24 +479,25 @@ namespace PerformanceImprove.LoadCleanup
     /// </summary>
     internal static class State
     {
-        private static bool tracking;
-        private static int calls;
-        private static bool skipPass1;
-        private static bool skipPass2;
-        private static bool smartFirst;
+        private struct Window
+        {
+            internal int Depth, Calls, SkippedIndex;
+            internal bool SkipPass1, SkipPass2, SmartFirst;
+        }
 
-        internal static int SkippedIndex { get; private set; }
-        internal static bool SkippedSmartFirst { get; private set; }
+        [ThreadStatic] private static Window current;
+        internal static bool Tracking => current.Depth != 0;
+        internal static int SkippedIndex => current.SkippedIndex;
+        internal static bool SkippedSmartFirst => current.SkippedIndex == 1 && current.SmartFirst;
 
         internal static void BeginPasses(bool skipFirst, bool skipSecond, bool firstIsSmartArea = false)
         {
-            tracking = true;
-            calls = 0;
-            skipPass1 = skipFirst;
-            skipPass2 = skipSecond;
-            smartFirst = firstIsSmartArea && skipFirst;
-            SkippedIndex = 0;
-            SkippedSmartFirst = false;
+            // A nested registration breaks adjacency. Keep all remaining passes in both loads.
+            current = new Window { Depth = current.Depth + 1 };
+            if (current.Depth != 1) return;
+            current.SkipPass1 = skipFirst;
+            current.SkipPass2 = skipSecond;
+            current.SmartFirst = firstIsSmartArea && skipFirst;
         }
 
         internal static void Begin(bool isNormal, bool skipFirstOnSave)
@@ -511,34 +510,21 @@ namespace PerformanceImprove.LoadCleanup
             Begin(isNormal, false);
         }
 
-        internal static void End()
+        internal static void ObserveOtherProcess()
         {
-            tracking = false;
-            calls = 0;
-            skipPass1 = false;
-            skipPass2 = false;
-            smartFirst = false;
-            SkippedIndex = 0;
-            SkippedSmartFirst = false;
+            if (current.Calls == 1) current.SkipPass2 = false;
         }
+
+        internal static void End() => current = new Window { Depth = Math.Max(0, current.Depth - 1) };
+        internal static void Reset() => current = default;
 
         internal static bool ShouldSkip()
         {
-            if (!tracking) return false;
-            calls++;
-            if (calls == 1 && skipPass1)
-            {
-                SkippedIndex = 1;
-                SkippedSmartFirst = smartFirst;
-                return true;
-            }
-            if (calls == 2 && skipPass2)
-            {
-                SkippedIndex = 2;
-                SkippedSmartFirst = false;
-                return true;
-            }
-            return false;
+            if (current.Depth != 1) return false;
+            current.Calls++;
+            if (!(current.Calls == 1 && current.SkipPass1 || current.Calls == 2 && current.SkipPass2)) return false;
+            current.SkippedIndex = current.Calls;
+            return true;
         }
     }
 }

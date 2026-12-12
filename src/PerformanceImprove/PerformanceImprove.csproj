@@ -1,12 +1,13 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFramework>net481</TargetFramework><LangVersion>latest</LangVersion><Version>0.8.1</Version>
+    <TargetFramework>net481</TargetFramework><LangVersion>latest</LangVersion><Version>0.9.0</Version>
     <Managed>D:\SteamLibrary\steamapps\common\Pathfinder Second Adventure\Wrath_Data\Managed</Managed>
     <RestorePackagesPath>E:\Program\Caches\NuGet\packages</RestorePackagesPath>
     <RestoreSources>https://api.nuget.org/v3/index.json</RestoreSources><RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
   </PropertyGroup>
   <ItemGroup>
     <EmbeddedResource Include="Merchant\ApprovedItems.json" />
+    <EmbeddedResource Include="LoadCleanup\ApprovedCrowd.txt" />
     <Compile Include="..\WrathLifecycleFix\Main.cs;..\WrathLifecycleFix\CaptureRewriter.cs;..\WrathLifecycleFix\SubscriptionLifetime.cs;..\WrathLifecycleFix\GameCompatibility.cs" LinkBase="Features\Lifecycle" />
     <Compile Include="..\WrathDeferredNpcViews\Main.cs;..\WrathDeferredNpcViews\Policy.cs;..\WrathDeferredNpcViews\WeakWorkSet.cs;..\WrathDeferredNpcViews\ResourceRewriter.cs;..\WrathDeferredNpcViews\WarmupSequence.cs" LinkBase="Features\NpcViews" />
     <Compile Include="..\WrathPerformanceLab\Telemetry.cs" Link="Shared\Telemetry.cs" />
@@ -20,6 +21,8 @@
     <Reference Include="UnityEngine.TextRenderingModule"><HintPath>$(Managed)\UnityEngine.TextRenderingModule.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="Newtonsoft.Json"><HintPath>$(Managed)\Newtonsoft.Json.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="Owlcat.Runtime.Core"><HintPath>$(Managed)\Owlcat.Runtime.Core.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Owlcat.Runtime.UI"><HintPath>$(Managed)\Owlcat.Runtime.UI.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="UniRx"><HintPath>$(Managed)\UniRx.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="Unity.TextMeshPro"><HintPath>$(Managed)\Unity.TextMeshPro.dll</HintPath><Private>false</Private></Reference>
   </ItemGroup>
 </Project>

@@ -6,11 +6,11 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Text;
 using HarmonyLib;
 using Kingmaker.EntitySystem.Entities;
 using Kingmaker.UnitLogic;
-using Kingmaker.UnitLogic.Abilities;
 using Kingmaker.UnitLogic.Abilities.Blueprints;
 using UnityEngine;
 using UnityEngine.Profiling;
@@ -22,8 +22,7 @@ namespace PerformanceImprove.Diagnostics
 {
     /// <summary>
     /// Session telemetry for shipping to other players: one JSON-lines file per run, written
-    /// incrementally so a crash still leaves usable data. Observation only, except the optional
-    /// <c>skipKnownReadd</c> experiment which is off by default.
+    /// incrementally so a crash still leaves usable data. Observation only.
     /// </summary>
     internal sealed class ProbeHost
     {
@@ -34,11 +33,10 @@ namespace PerformanceImprove.Diagnostics
         private readonly int sampleSeconds;
         private readonly long maxBytes;
         private readonly Stopwatch clock = Stopwatch.StartNew();
-        private readonly Dictionary<MethodBase, TimingAggregate> timings = new Dictionary<MethodBase, TimingAggregate>();
+        private Dictionary<MethodBase, TimingAggregate> timings = new Dictionary<MethodBase, TimingAggregate>();
+        private Dictionary<MethodBase, TimingAggregate> flushing = new Dictionary<MethodBase, TimingAggregate>();
         private readonly object gate = new object();
         private readonly List<string> missing = new List<string>();
-
-        [ThreadStatic] private static CopyStats pendingCopy;
 
         private Harmony harmony;
         private LogSink sink;
@@ -110,21 +108,31 @@ namespace PerformanceImprove.Diagnostics
             internal double MaxFrameMs;
         }
 
-        private readonly FrameAggregator frameAggregator = new FrameAggregator(FrameAggregator.DefaultWindowSeconds);
+        internal FrameAggregator Frames { get; private set; } = new FrameAggregator();
+        internal bool Lightweight { get; set; }
         private readonly Dictionary<int, ProbeBakeSession> activeProbeBakes = new Dictionary<int, ProbeBakeSession>();
         private int lastGc0 = -1;
 
-        private FieldInfo loadingInstanceField, loadingCurrent, loadingTimer, gameInstanceField;
+        private FieldInfo loadingInstanceField, loadingCurrent, loadingTimer;
         private FieldInfo lightReflectionProbesField, lightBakingProbesField;
-        private PropertyInfo currentlyLoadedAreaProperty;
-        private Type gameType, loadingProcessType, lightControllerType;
+        private Type loadingProcessType, lightControllerType;
 
         internal string LogPath => sink?.Path;
         internal string LastError { get; private set; }
         internal bool Active => enabled;
-        internal bool SkipKnownReadd { get => skipKnownReadd; set => skipKnownReadd = value; }
+        internal bool SkipKnownReadd
+        {
+            get => skipKnownReadd;
+            set
+            {
+                if (skipKnownReadd == value) return;
+                skipKnownReadd = value;
+                NextSegment();
+            }
+        }
         internal long Records => sink?.Records ?? 0;
         internal bool LimitReached => sink?.LimitReached ?? false;
+        internal string WriteError => sink?.Failure?.Message;
         internal IReadOnlyList<string> Missing => missing;
 
         internal ProbeHost(UnityModManager.ModEntry modEntry, int sampleSeconds, int maxMegabytes)
@@ -139,22 +147,27 @@ namespace PerformanceImprove.Diagnostics
             if (enabled) return true;
             try
             {
+                if (harmony != null || Harmony.HasAnyPatches(HarmonyId))
+                {
+                    LastError ??= "Diagnostics hooks are still installed. Retry stopping diagnostics first.";
+                    return false;
+                }
                 string directory = Path.Combine(entry.Path, "Logs");
                 Directory.CreateDirectory(directory);
-                sink = new LogSink(Path.Combine(directory, "perf-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".jsonl"), maxBytes);
+                string name = "perf-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + "-" + Guid.NewGuid().ToString("N").Substring(0, 6);
+                sink = new LogSink(Path.Combine(directory, name + ".jsonl"), maxBytes);
+                clock.Restart();
+                LastError = null;
                 harmony = new Harmony(HarmonyId);
                 process = Process.GetCurrentProcess();
-                gameType = AccessTools.TypeByName("Kingmaker.Game");
-                gameInstanceField = gameType == null ? null : AccessTools.Field(gameType, "s_Instance");
-                currentlyLoadedAreaProperty = gameType == null ? null : AccessTools.Property(gameType, "CurrentlyLoadedArea");
+                Frames = new FrameAggregator();
                 loadingProcessType = AccessTools.TypeByName("Kingmaker.EntitySystem.Persistence.LoadingProcess");
                 loadingInstanceField = loadingProcessType == null ? null : AccessTools.Field(loadingProcessType, "s_Instance");
                 lastGc0 = GC.CollectionCount(0);
                 instance = this;
                 WriteSession();
                 InstallProbes();
-                if (sink != null && sink.Bytes == 0)
-                    entry?.Logger.Log("Diagnostics sink wrote 0 bytes; failure: " + sink.Failure);
+                if (sink.Bytes == 0 && sink.Failure != null) throw new IOException("Diagnostics log unavailable", sink.Failure);
                 enabled = true;
                 nextSample = 0;
                 return true;
@@ -163,53 +176,47 @@ namespace PerformanceImprove.Diagnostics
             {
                 LastError = ex.ToString();
                 Shutdown();
+                entry.Logger?.Log("Diagnostics: " + LastError);
                 return false;
             }
         }
 
-        internal bool SetEnabled(bool value)
-        {
-            if (value == enabled) return true;
-            return value ? Install() : Stop();
-        }
+        internal bool SetEnabled(bool value) => value ? Install() : Stop();
 
         internal bool Stop()
         {
-            if (!enabled && sink == null) return true;
+            if (!enabled && sink == null && harmony == null) return true;
             enabled = false;
-            EmitFrames(clock.Elapsed.TotalSeconds, force: true);
-            FlushTimings();
-            sink?.Flush();
-            Shutdown();
-            return true;
+            try
+            {
+                EmitFrames(clock.Elapsed.TotalSeconds, force: true);
+                FlushTimings();
+                sink?.Flush();
+            }
+            finally { Shutdown(); }
+            return harmony == null;
         }
 
-        internal void Unload()
-        {
-            enabled = false;
-            EmitFrames(clock.Elapsed.TotalSeconds, force: true);
-            FlushTimings();
-            Shutdown();
-        }
+        internal bool Unload() => Stop();
 
         private void Shutdown()
         {
-            try { harmony?.UnpatchAll(HarmonyId); } catch { }
-            harmony = null;
-            instance = null;
+            if (ReferenceEquals(instance, this)) instance = null;
+            // Keep the owner on failure so a later stop can retry without replaying the session.
+            try { harmony?.UnpatchAll(HarmonyId); harmony = null; }
+            catch (Exception ex) { LastError = ex.ToString(); }
             try { process?.Dispose(); } catch { }
             process = null;
             try { sink?.Dispose(); } catch { }
             sink = null;
-            gameInstanceField = null;
             loadingInstanceField = null;
-            currentlyLoadedAreaProperty = null;
             lightControllerType = null;
             lightReflectionProbesField = null;
             lightBakingProbesField = null;
             lastGc0 = -1;
             activeProbeBakes.Clear();
             lock (gate) timings.Clear();
+            flushing.Clear();
         }
 
         internal void Tick(float delta)
@@ -226,13 +233,25 @@ namespace PerformanceImprove.Diagnostics
             FrameBucket bucket = IsLoadingNow()
                 ? FrameBucket.Loading
                 : (IsAreaLoaded() ? FrameBucket.Ingame : FrameBucket.Menu);
-            frameAggregator.Add(now, frameMs, gcDelta, bucket);
+            Frames.Add(now, frameMs, gcDelta, bucket);
+            if (LimitReached) return;
             EmitFrames(now, force: false);
 
             if (now < nextSample) return;
             nextSample = now + sampleSeconds;
             FlushTimings();
             EmitMemory("periodic");
+        }
+
+        internal void NextSegment()
+        {
+            if (!enabled) return;
+            double now = clock.Elapsed.TotalSeconds;
+            EmitFrames(now, force: true);
+            FlushTimings();
+            Frames.NextSegment();
+            sink?.Write(now, "segment", "segment", Frames.Segment, "area", Area(), "skip_known_readd", skipKnownReadd);
+            if (process != null && !LimitReached) EmitMemory("segment");
         }
 
         private bool IsLoadingNow()
@@ -252,8 +271,7 @@ namespace PerformanceImprove.Diagnostics
         {
             try
             {
-                var game = gameInstanceField?.GetValue(null) as Kingmaker.Game;
-                return game != null && game.CurrentlyLoadedArea != null;
+                return Kingmaker.Game.HasInstance && Kingmaker.Game.Instance.CurrentlyLoadedArea != null;
             }
             catch
             {
@@ -294,6 +312,7 @@ namespace PerformanceImprove.Diagnostics
                 "system_memory_mb", SystemInfo.systemMemorySize,
                 "assembly_sha256", assemblyHash,
                 "sample_seconds", sampleSeconds,
+                "lightweight", Lightweight,
                 "skip_known_readd", skipKnownReadd,
                 "gc_incremental", GcTuning.Main.RuntimeIsIncremental,
                 "gc_slice_ns", unchecked((long)GcTuning.Main.RuntimeSliceNs),
@@ -303,23 +322,31 @@ namespace PerformanceImprove.Diagnostics
             sink.Flush();
         }
 
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static double ReadMonoHeapMb() => Profiler.GetMonoHeapSizeLong() / (1024.0 * 1024.0);
+
         private void EmitFrames(double now, bool force)
         {
             if (sink == null) return;
-            List<FrameSummary> summaries = frameAggregator.FlushIfDue(now, force);
-            if (summaries.Count == 0) return;
-            double monoHeapMb = Profiler.GetMonoHeapSizeLong() / (1024.0 * 1024.0);
+            List<FrameSummary> summaries = Frames.FlushIfDue(now, force);
+            if (summaries.Count == 0 || LimitReached) return;
+            double monoHeapMb = 0;
+            try { monoHeapMb = ReadMonoHeapMb(); } catch { }
             bool gcIncremental = GcTuning.Main.RuntimeIsIncremental;
             long gcSliceNs = unchecked((long)GcTuning.Main.RuntimeSliceNs);
             for (int i = 0; i < summaries.Count; i++)
             {
                 FrameSummary s = summaries[i];
                 sink.Write(now, "frames",
+                    "segment", Frames.Segment,
                     "bucket", s.BucketName,
                     "frames", s.Frames,
                     "seconds", s.Seconds,
                     "avg_ms", s.AvgMs,
+                    "p50_ms", s.P50Ms,
+                    "p95_ms", s.P95Ms,
                     "p99_ms", s.P99Ms,
+                    "bins_ms", s.Histogram,
                     "worst_ms", s.WorstMs,
                     "over50", s.Over50,
                     "over100", s.Over100,
@@ -395,11 +422,8 @@ namespace PerformanceImprove.Diagnostics
         {
             try
             {
-                if (gameInstanceField == null || currentlyLoadedAreaProperty == null) return "unavailable";
-                object game = gameInstanceField.GetValue(null);
-                if (game == null) return "unavailable";
-                object area = currentlyLoadedAreaProperty.GetValue(game, null);
-                return area?.ToString() ?? "none";
+                if (!Kingmaker.Game.HasInstance) return "unavailable";
+                return Kingmaker.Game.Instance.CurrentlyLoadedArea?.ToString() ?? "none";
             }
             catch { return "unavailable"; }
         }
@@ -416,21 +440,27 @@ namespace PerformanceImprove.Diagnostics
 
         private void FlushTimings()
         {
-            if (sink == null) return;
+            if (sink == null || LimitReached) return;
             lock (gate)
             {
-                foreach (KeyValuePair<MethodBase, TimingAggregate> item in timings)
-                {
-                    TimingAggregate value = item.Value;
-                    sink.Write(clock.Elapsed.TotalSeconds, "timing",
-                        "method", Label(item.Key),
-                        "calls", value.Count,
-                        "total_ms", value.TotalMs,
-                        "max_ms", value.MaxMs,
-                        "exceptions", value.Exceptions);
-                }
-                timings.Clear();
+                if (timings.Count == 0) return;
+                var batch = timings;
+                timings = flushing;
+                flushing = batch;
             }
+            double now = clock.Elapsed.TotalSeconds;
+            foreach (KeyValuePair<MethodBase, TimingAggregate> item in flushing)
+            {
+                if (LimitReached) break;
+                TimingAggregate value = item.Value;
+                sink.Write(now, "timing",
+                    "method", Label(item.Key),
+                    "calls", value.Count,
+                    "total_ms", value.TotalMs,
+                    "max_ms", value.MaxMs,
+                    "exceptions", value.Exceptions);
+            }
+            flushing.Clear();
             sink.Flush();
         }
 
@@ -445,6 +475,16 @@ namespace PerformanceImprove.Diagnostics
         private void InstallProbes()
         {
             missing.Clear();
+            InstallLoadingProbes();
+            if (!Lightweight) InstallDetailedProbes();
+            sink.Write(clock.Elapsed.TotalSeconds, "probes",
+                "count", missing.Count,
+                "missing", string.Join("; ", missing));
+            sink.Flush();
+        }
+
+        private void InstallDetailedProbes()
+        {
             foreach (ProbeSpec spec in StandardProbes)
                 Probe(spec.TypeName, spec.Methods);
             foreach (ProbeSpec spec in ExtraUiProbes)
@@ -454,15 +494,7 @@ namespace PerformanceImprove.Diagnostics
             PatchSpecial(typeof(Spellbook), "AddKnown", "AddKnownPrefix", "AddKnownFinalizer");
             PatchSpecial(typeof(Spellbook), "AddSpecial", "AddSpecialPrefix", "AddSpecialFinalizer");
             PatchSpecial(typeof(Spellbook), "AddBaseLevel", "AddBaseLevelPrefix", "AddBaseLevelFinalizer");
-            InstallLoadingProbes();
             InstallReflectionProbeDiagnostics();
-            if (sink != null)
-            {
-                sink.Write(clock.Elapsed.TotalSeconds, "probes",
-                    "count", missing.Count,
-                    "missing", string.Join("; ", missing));
-                sink.Flush();
-            }
         }
 
         private void Probe(string typeName, params string[] names)
@@ -555,7 +587,8 @@ namespace PerformanceImprove.Diagnostics
 
         private static void TimingPrefix(ref long __state)
         {
-            if (instance?.enabled == true) __state = Stopwatch.GetTimestamp();
+            var host = instance;
+            if (host?.enabled == true && !host.LimitReached) __state = Stopwatch.GetTimestamp();
         }
 
         // A void finalizer observes the exception; it never replaces it or suppresses the throw.
@@ -572,10 +605,11 @@ namespace PerformanceImprove.Diagnostics
             catch { }
         }
 
-        private static void CopySpellbookPrefix(UnitEntityData original, UnitEntityData target)
+        private static void CopySpellbookPrefix(UnitEntityData original, out CopyStats __state)
         {
+            __state = null;
             ProbeHost host = instance;
-            if (host == null || !host.enabled || pendingCopy != null) return;
+            if (host == null || !host.enabled || CopyScope.Active || host.LimitReached) return;
             try
             {
                 int spellbooks = 0, known = 0, specialLists = 0;
@@ -585,48 +619,30 @@ namespace PerformanceImprove.Diagnostics
                     specialLists += book.SpecialLists.Count;
                     known += book.GetAllKnownSpells().Count();
                 }
-                pendingCopy = CopyScope.Begin(spellbooks, known, specialLists, Stopwatch.GetTimestamp());
+                __state = CopyScope.Begin(spellbooks, known, specialLists, Stopwatch.GetTimestamp());
             }
             catch { }
         }
 
-        private static void CopySpellbookFinalizer(Exception __exception)
+        private static void CopySpellbookFinalizer(CopyStats __state, Exception __exception)
         {
-            ProbeHost host = instance;
-            CopyStats stats = pendingCopy;
-            pendingCopy = null;
-            if (host == null || stats == null) return;
-            try
-            {
-                if (ReferenceEquals(CopyScope.Current, stats)) CopyScope.End();
-                host.EmitCopy(stats, __exception);
-            }
-            catch { CopyScope.Reset(); }
+            if (__state == null || !ReferenceEquals(CopyScope.Current, __state)) return;
+            CopyScope.End();
+            try { instance?.EmitCopy(__state, __exception); }
+            catch { }
         }
 
-        private static bool AddKnownPrefix(Spellbook __instance, int spellLevel, BlueprintAbility spell, ref long __state, ref AbilityData __result)
+        private static void AddKnownPrefix(Spellbook __instance, int spellLevel, BlueprintAbility spell, ref long __state)
         {
             ProbeHost host = instance;
-            if (host == null || !host.enabled || !CopyScope.Active) return true;
+            if (host == null || !host.enabled || !CopyScope.Active) return;
             try
             {
-                if (__instance == null || spell == null || spellLevel < 0) return true;
+                if (__instance == null || spell == null || spellLevel < 0) return;
                 __state = Stopwatch.GetTimestamp();
-                bool duplicate = __instance.IsKnownOnLevel(spell, spellLevel);
-                CopyScope.NoteAddKnown(duplicate);
-                if (duplicate && host.skipKnownReadd && !CopyScope.InLearn)
-                {
-                    AbilityData existing = FindKnown(__instance, spellLevel, spell);
-                    if (existing != null)
-                    {
-                        __result = existing;
-                        CopyScope.NoteSkipped();
-                        return false;
-                    }
-                }
+                CopyScope.NoteAddKnown(__instance.IsKnownOnLevel(spell, spellLevel));
             }
             catch { }
-            return true;
         }
 
         private static void AddKnownFinalizer(long __state)
@@ -661,18 +677,6 @@ namespace PerformanceImprove.Diagnostics
             if (__state == 0) return;
             try { CopyScope.AddLearnTime((Stopwatch.GetTimestamp() - __state) * 1000.0 / Stopwatch.Frequency); } catch { }
             CopyScope.ExitLearn();
-        }
-
-        private static AbilityData FindKnown(Spellbook book, int spellLevel, BlueprintAbility spell)
-        {
-            try
-            {
-                List<AbilityData> list = book.GetKnownSpells(spellLevel);
-                for (int i = 0; i < list.Count; i++)
-                    if (list[i] != null && list[i].Blueprint == spell) return list[i];
-            }
-            catch { }
-            return null;
         }
 
         private struct LoadingCall

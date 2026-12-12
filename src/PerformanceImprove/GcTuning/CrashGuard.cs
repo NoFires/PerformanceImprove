@@ -34,18 +34,20 @@ namespace PerformanceImprove.GcTuning
         internal static bool ShouldEnable(bool configured, bool force, bool autoDisabled, int systemMemoryMb) =>
             configured && !autoDisabled && (force || systemMemoryMb >= MinMemoryMb);
 
-        internal static GuardOutcome OnLoad(GuardState state, bool currentProcessIsIncremental)
+        internal static GuardOutcome OnLoad(GuardState state, bool currentProcessIsIncremental, BootStateKind ownership = BootStateKind.Ours)
         {
             if (state == null) throw new ArgumentNullException(nameof(state));
-            bool previousUnclean = state.Running && state.ReachedMenu && state.Incremental;
+            bool managed = ownership == BootStateKind.Ours;
+            bool previousUnclean = managed && state.Running && state.ReachedMenu && state.Incremental;
+            // A rollback consumes the pair. A launcher exit before the menu may only carry a single strike.
+            if (!managed || !state.Running || (state.ReachedMenu && !state.Incremental) || state.UncleanStreak != 1)
+                state.UncleanStreak = 0;
             if (previousUnclean)
                 state.UncleanStreak++;
-            else if (!state.Running)
-                state.UncleanStreak = 0;
 
             state.Running = true;
             state.ReachedMenu = false;
-            state.Incremental = currentProcessIsIncremental;
+            state.Incremental = managed && currentProcessIsIncremental;
 
             if (state.UncleanStreak >= 2)
             {

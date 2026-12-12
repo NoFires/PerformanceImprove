@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Runtime.CompilerServices;
@@ -35,6 +36,8 @@ using Kingmaker.UI.MVVM._VM.Tooltip.Templates;
 using Kingmaker.UnitLogic;
 using Kingmaker.UnitLogic.Buffs.Blueprints;
 using Kingmaker.UnitLogic.Buffs.Components;
+using Kingmaker.UnitLogic.Commands;
+using Kingmaker.UnitLogic.Commands.Base;
 using Kingmaker.UnitLogic.FactLogic;
 using Kingmaker.UnitLogic.Parts;
 using Kingmaker.View.MapObjects;
@@ -64,6 +67,7 @@ namespace PerformanceImprove.LoadCleanup
         private sealed class PlaceholderScope
         {
             internal PlaceholderScope Parent;
+            internal string UnitId;
             internal BlueprintUnit Blueprint;
             internal bool IsInGame;
             internal bool IsFinallyDead;
@@ -71,7 +75,7 @@ namespace PerformanceImprove.LoadCleanup
             internal bool HasDoll;
             internal bool HasVendorTable;
             internal bool IsNonHostileFaction;
-            internal bool HasUnsafeDeferredFacts;
+            internal bool IsCivilian;
         }
 
         private sealed class DeferredState
@@ -82,27 +86,21 @@ namespace PerformanceImprove.LoadCleanup
             internal bool Materialized;
         }
 
-        private sealed class UnsafeFactCacheEntry
-        {
-            internal readonly bool Unsafe;
-
-            internal UnsafeFactCacheEntry(bool isUnsafe)
-            {
-                Unsafe = isUnsafe;
-            }
-        }
-
         [ThreadStatic]
         private static PlaceholderScope scope;
 
         [ThreadStatic]
         private static int materializingDepth;
 
+        [ThreadStatic]
+        private static EntityFactComponent restoring;
+
         private static Harmony harmony;
         private static UnityModManager.ModEntry entry;
         private static bool installed;
 
         private static FieldInfo phBlueprint;
+        private static FieldInfo phId;
         private static FieldInfo phIsInGame;
         private static FieldInfo phIsFinallyDead;
         private static FieldInfo phIsOptimizedHide;
@@ -114,15 +112,25 @@ namespace PerformanceImprove.LoadCleanup
         private static FieldInfo contextRuntimeField;
         private static PropertyInfo emptyDataContextProp;
         private static FieldInfo emptyDataRuntimeField;
+        private static Func<EntityDataBase, bool> isImportant;
+        private static Func<UnitEntityData, bool> canOptimize;
 
         private static ConditionalWeakTable<UnitEntityData, DeferredState> table =
             new ConditionalWeakTable<UnitEntityData, DeferredState>();
-        private static ConditionalWeakTable<BlueprintUnit, UnsafeFactCacheEntry> unsafeFactCache =
-            new ConditionalWeakTable<BlueprintUnit, UnsafeFactCacheEntry>();
+        private static readonly Lazy<HashSet<BlueprintGuid>> approved = new Lazy<HashSet<BlueprintGuid>>(ReadCrowdCatalog);
+        private static readonly BlueprintGuid humanoid = BlueprintGuid.Parse("6ab4526f94d2e3e439af0599a29b6675");
+        private static readonly BlueprintGuid basicFeat = BlueprintGuid.Parse("247a4068296e8be42890143f451b4b45");
+        private static readonly BlueprintGuid toughness = BlueprintGuid.Parse("d09b20029e9abfe4480b356c92095623");
+        private static readonly BlueprintGuid deceitful = BlueprintGuid.Parse("231a37321e26551489503e4e1d99e681");
+        private static readonly BlueprintGuid npcImmortality = BlueprintGuid.Parse("281a1f606d92728409ee5cbf5599855d");
+        private static readonly FieldInfo characterClass = AccessTools.Field(typeof(AddClassLevels), "m_CharacterClass");
+        private static readonly FieldInfo selection = AccessTools.Field(typeof(SelectionEntry), "m_Selection");
+        private static readonly FieldInfo features = AccessTools.Field(typeof(SelectionEntry), "m_Features");
         private static readonly List<WeakReference<UnitEntityData>> tracked =
             new List<WeakReference<UnitEntityData>>();
         private static readonly object trackingLock = new object();
         private static int activeDeferredCount;
+        internal static bool LivingSuspended { get; private set; }
 
         internal static bool Enabled = false;
         internal static bool RuntimeOn = true;
@@ -132,6 +140,7 @@ namespace PerformanceImprove.LoadCleanup
         internal static long DeferredDead;
         internal static long DeferredHub;
         internal static long MaterializedUnits;
+        internal static long ProtectedLiving;
         internal static long Faults;
         internal static Exception LastError;
         internal static bool HasPatch => installed && harmony != null;
@@ -181,61 +190,95 @@ namespace PerformanceImprove.LoadCleanup
                    string.Equals(name, "AttachAeonEyeBuffIfPlayerIsAeon", StringComparison.Ordinal);
         }
 
+        private static HashSet<BlueprintGuid> ReadCrowdCatalog()
+        {
+            var result = new HashSet<BlueprintGuid>();
+            using (var stream = typeof(LazyPlaceholderLevelUp).Assembly.GetManifestResourceStream("PerformanceImprove.LoadCleanup.ApprovedCrowd.txt"))
+            using (var reader = new StreamReader(stream ?? throw new InvalidDataException("Missing crowd catalog")))
+            {
+                string line;
+                while ((line = reader.ReadLine()) != null)
+                    result.Add(new BlueprintGuid(Guid.ParseExact(line, "N")));
+            }
+            return result;
+        }
+
+        internal static bool ApprovedLiving(BlueprintUnit bp, AddClassLevels levels, bool civilian = false)
+        {
+            // Check the live layout as well as the shipped identity. Mods can edit a blueprint in place.
+            if (bp == null || levels == null || bp.IsFake || bp.IsCheater || levels.DoNotApplyAutomatically ||
+                levels.Levels != 2 || bp.AssetGuid == BlueprintGuid.Empty || (!civilian && !approved.Value.Contains(bp.AssetGuid)) ||
+                !(characterClass.GetValue(levels) is BlueprintReferenceBase cls) || cls.Guid != humanoid ||
+                levels.Archetypes.Length != 0 || levels.SelectSpells.Length != 0 || levels.MemorizeSpells.Length != 0 ||
+                levels.Selections?.Length != 1 ||
+                bp.AdditionalTemplates.Length != 0 || bp.ComponentsArray == null)
+                return false;
+
+            if (bp.AddFacts.Length != 0 && (bp.AddFacts.Length != 1 || !(bp.AddFacts[0] is BlueprintBuff initial) ||
+                initial.AssetGuid != npcImmortality || HasUnsafeDeferredFacts(bp))) return false;
+
+            var plan = levels.Selections[0];
+            if (plan == null || plan.IsParametrizedFeature || plan.IsFeatureSelectMythicSpellbook ||
+                !(selection.GetValue(plan) is BlueprintReferenceBase choice) || choice.Guid != basicFeat ||
+                !(features.GetValue(plan) is BlueprintFeatureReference[] feats) || feats.Length != 1 ||
+                feats[0] == null || (feats[0].Guid != toughness && feats[0].Guid != deceitful))
+                return false;
+
+            bool found = false;
+            foreach (BlueprintComponent part in bp.ComponentsArray)
+            {
+                Type type = part?.GetType();
+                if (type == typeof(AddClassLevels) && ReferenceEquals(part, levels) && !found) found = true;
+                else if (type != typeof(Kingmaker.Blueprints.Classes.Experience.Experience) &&
+                         type != typeof(ForbidOwnAreaEffects) && type != typeof(AddImmortality)) return false;
+            }
+            return found;
+        }
+
         internal static bool HasUnsafeDeferredFacts(BlueprintUnit bp)
         {
             if (bp == null) return false;
-            if (unsafeFactCache.TryGetValue(bp, out UnsafeFactCacheEntry cached))
-                return cached.Unsafe;
-
-            bool isUnsafe = ComputeHasUnsafeDeferredFacts(bp);
-            try { unsafeFactCache.Add(bp, new UnsafeFactCacheEntry(isUnsafe)); }
-            catch (ArgumentException) { }
-            return isUnsafe;
-        }
-
-        private static bool ComputeHasUnsafeDeferredFacts(BlueprintUnit bp)
-        {
             if (bp.AdditionalTemplates.Length > 0) return true;
 
-            var visited = new HashSet<BlueprintUnitFact>();
-            if (HasUnsafeComponents(bp.ComponentsArray, visited, 0))
+            HashSet<BlueprintUnitFact> visited = null;
+            if (HasUnsafeComponents(bp.ComponentsArray, ref visited, 0))
                 return true;
 
             ReferenceArrayProxy<BlueprintUnitFact, BlueprintUnitFactReference> addFacts = bp.AddFacts;
             for (int i = 0; i < addFacts.Length; i++)
             {
-                if (IsUnsafeFact(addFacts[i], visited, 0))
+                if (IsUnsafeFact(addFacts[i], ref visited, 0))
                     return true;
             }
 
             return false;
         }
 
-        private static bool IsUnsafeFact(BlueprintUnitFact fact, HashSet<BlueprintUnitFact> visited, int depth)
+        private static bool IsUnsafeFact(BlueprintUnitFact fact, ref HashSet<BlueprintUnitFact> visited, int depth)
         {
-            if (fact == null) return false;
-            if (depth > MaxFactScanDepth) return true;
+            if (fact == null || depth > MaxFactScanDepth) return true;
+            if (visited == null) visited = new HashSet<BlueprintUnitFact>();
             if (!visited.Add(fact)) return false;
 
             if (fact is BlueprintBuff buff && !IsBenignDeferredBuff(buff))
                 return true;
 
-            return HasUnsafeComponents(fact.ComponentsArray, visited, depth);
+            return HasUnsafeComponents(fact.ComponentsArray, ref visited, depth);
         }
 
-        private static bool HasUnsafeComponents(BlueprintComponent[] comps, HashSet<BlueprintUnitFact> visited, int depth)
+        private static bool HasUnsafeComponents(BlueprintComponent[] comps, ref HashSet<BlueprintUnitFact> visited, int depth)
         {
             if (comps == null) return false;
             for (int i = 0; i < comps.Length; i++)
             {
                 BlueprintComponent comp = comps[i];
-                if (IsUnsafeDeferredComponent(comp)) return true;
+                if (comp == null || IsUnsafeDeferredComponent(comp)) return true;
                 if (comp is AddFacts nestedAddFacts)
                 {
                     ReferenceArrayProxy<BlueprintUnitFact, BlueprintUnitFactReference> nestedFacts = nestedAddFacts.Facts;
                     for (int k = 0; k < nestedFacts.Length; k++)
                     {
-                        if (IsUnsafeFact(nestedFacts[k], visited, depth + 1))
+                        if (IsUnsafeFact(nestedFacts[k], ref visited, depth + 1))
                             return true;
                     }
                 }
@@ -269,11 +312,11 @@ namespace PerformanceImprove.LoadCleanup
             if (isPlayerFaction || isDirectlyControllable || isMainCharacter || isCompanion ||
                 isEssentialForGame || useClassEquipment || hasDoll || hasVendorTable)
                 return DeferReason.None;
-            if (isFinallyDead) return DeferReason.FinallyDead;
             if (hasUnsafeDeferredFacts) return DeferReason.None;
+            if (isFinallyDead) return DeferReason.FinallyDead;
+            if (playerInCombat || !isNonHostileFaction) return DeferReason.None;
             if (!isInGame) return DeferReason.Hidden;
-            if (isOptimizedHide && isNonHostileFaction && !playerInCombat) return DeferReason.HubCrowd;
-            return DeferReason.None;
+            return isOptimizedHide ? DeferReason.HubCrowd : DeferReason.None;
         }
 
         internal static int ComputeTempHpToAdd(bool isFinallyDead, int baseHp, int currentRawHp) =>
@@ -323,11 +366,16 @@ namespace PerformanceImprove.LoadCleanup
 
             try
             {
+                if (!WrathLifecycleFix.GameCompatibility.Matches(typeof(UnitPlaceholderEntityData).Assembly.Location) ||
+                    characterClass == null || selection == null || features == null || approved.Value.Count == 0)
+                    throw new InvalidDataException("Unsupported placeholder layout or missing crowd profiles");
                 MethodInfo becomeUnit = AccessTools.DeclaredMethod(typeof(UnitPlaceholderEntityData), "BecomeUnit", Type.EmptyTypes)
                     ?? throw new MissingMethodException(typeof(UnitPlaceholderEntityData).FullName, "BecomeUnit");
 
                 phBlueprint = AccessTools.Field(typeof(UnitPlaceholderEntityData), "m_Blueprint")
                     ?? throw new MissingFieldException(typeof(UnitPlaceholderEntityData).FullName, "m_Blueprint");
+                phId = AccessTools.Field(typeof(UnitPlaceholderEntityData), "m_Id")
+                    ?? throw new MissingFieldException(typeof(UnitPlaceholderEntityData).FullName, "m_Id");
                 phIsInGame = AccessTools.Field(typeof(UnitPlaceholderEntityData), "m_IsInGame")
                     ?? throw new MissingFieldException(typeof(UnitPlaceholderEntityData).FullName, "m_IsInGame");
                 phIsFinallyDead = AccessTools.Field(typeof(UnitPlaceholderEntityData), "m_IsFinallyDead")
@@ -343,6 +391,8 @@ namespace PerformanceImprove.LoadCleanup
 
                 MethodInfo onActivate = AccessTools.DeclaredMethod(typeof(AddClassLevels), "OnActivate", Type.EmptyTypes)
                     ?? throw new MissingMethodException(typeof(AddClassLevels).FullName, "OnActivate");
+                MethodInfo getLevels = AccessTools.DeclaredMethod(typeof(AddClassLevels), "GetLevels", Type.EmptyTypes)
+                    ?? throw new MissingMethodException(typeof(AddClassLevels).FullName, "GetLevels");
 
                 ResolveComponentEventContext(typeof(EntityFactComponentDelegate<UnitEntityData, AddClassLevelsData>), out currentComponentContextProp, out contextRuntimeField);
                 ResolveComponentEventContext(typeof(EntityFactComponentDelegate<UnitEntityData, EmptyComponentData>), out emptyDataContextProp, out emptyDataRuntimeField);
@@ -361,6 +411,8 @@ namespace PerformanceImprove.LoadCleanup
                     ?? throw new MissingMethodException(typeof(UnitCharacterLevel).FullName, "GetValueInternal");
                 MethodInfo joinCombat = AccessTools.DeclaredMethod(typeof(UnitCombatState), "JoinCombat", new[] { typeof(bool) })
                     ?? throw new MissingMethodException(typeof(UnitCombatState).FullName, "JoinCombat");
+                MethodInfo attackFaction = AccessTools.DeclaredMethod(typeof(UnitAttackFactions), "Add", new[] { typeof(BlueprintFaction) })
+                    ?? throw new MissingMethodException(typeof(UnitAttackFactions).FullName, "Add");
                 MethodInfo updateIsInCombat = AccessTools.DeclaredMethod(typeof(Player), "UpdateIsInCombat", Type.EmptyTypes)
                     ?? throw new MissingMethodException(typeof(Player).FullName, "UpdateIsInCombat");
                 MethodInfo switchFactions = AccessTools.DeclaredMethod(typeof(UnitDescriptor), "SwitchFactions",
@@ -384,9 +436,11 @@ namespace PerformanceImprove.LoadCleanup
                 MethodInfo applyUpgraders = AccessTools.DeclaredMethod(typeof(UnitUpgraderHelper), "ApplyUpgraders",
                     new[] { typeof(UnitEntityData), typeof(BlueprintUnit), typeof(bool), typeof(List<BlueprintUnitUpgrader>).MakeByRefType() })
                     ?? throw new MissingMethodException(typeof(UnitUpgraderHelper).FullName, "ApplyUpgraders");
-                MethodInfo tryCreatePlaceholder = AccessTools.DeclaredMethod(typeof(SceneEntitiesStateConverter), "TryCreatePlaceholder",
-                    new[] { typeof(EntityDataBase) })
-                    ?? throw new MissingMethodException(typeof(SceneEntitiesStateConverter).FullName, "TryCreatePlaceholder");
+                Type converter = typeof(SceneEntitiesStateConverter);
+                isImportant = AccessTools.MethodDelegate<Func<EntityDataBase, bool>>(AccessTools.DeclaredMethod(converter, "IsImportantEntity"));
+                canOptimize = AccessTools.MethodDelegate<Func<UnitEntityData, bool>>(AccessTools.DeclaredMethod(converter, "CanBeOptimizedUnit"));
+                MethodInfo preSave = AccessTools.DeclaredMethod(typeof(SceneEntitiesState), nameof(SceneEntitiesState.PreSave), Type.EmptyTypes)
+                    ?? throw new MissingMethodException(typeof(SceneEntitiesState).FullName, "PreSave");
                 MethodInfo disposeState = AccessTools.DeclaredMethod(typeof(Game), "DisposeState", Type.EmptyTypes)
                     ?? throw new MissingMethodException(typeof(Game).FullName, "DisposeState");
 
@@ -397,6 +451,7 @@ namespace PerformanceImprove.LoadCleanup
                     finalizer: new HarmonyMethod(typeof(LazyPlaceholderLevelUp), nameof(BecomeUnitFinalizer)) { priority = Priority.Last });
                 harmony.Patch(onActivate,
                     prefix: new HarmonyMethod(typeof(LazyPlaceholderLevelUp), nameof(OnActivatePrefix)) { priority = Priority.First });
+                harmony.Patch(getLevels, prefix: new HarmonyMethod(typeof(LazyPlaceholderLevelUp), nameof(GetLevelsPrefix)));
 
                 harmony.Patch(onIsInGameChanged,
                     prefix: new HarmonyMethod(typeof(LazyPlaceholderLevelUp), nameof(OnIsInGameChangedPrefix)) { priority = Priority.First });
@@ -406,10 +461,20 @@ namespace PerformanceImprove.LoadCleanup
                     prefix: new HarmonyMethod(typeof(LazyPlaceholderLevelUp), nameof(ForceTickOnUnitPrefix)) { priority = Priority.First });
                 harmony.Patch(rulebookAssignSource,
                     prefix: new HarmonyMethod(typeof(LazyPlaceholderLevelUp), nameof(RulebookAssignSourcePrefix)) { priority = Priority.First });
-                harmony.Patch(isUnitLevelLessThan, prefix: new HarmonyMethod(typeof(LazyPlaceholderLevelUp), nameof(IsUnitLevelLessThanPrefix)));
-                harmony.Patch(unitCharacterLevel, prefix: new HarmonyMethod(typeof(LazyPlaceholderLevelUp), nameof(UnitCharacterLevelPrefix)));
+                harmony.Patch(isUnitLevelLessThan, transpiler: new HarmonyMethod(typeof(LazyPlaceholderLevelUp), nameof(GuardLevelQuery)));
+                harmony.Patch(unitCharacterLevel, transpiler: new HarmonyMethod(typeof(LazyPlaceholderLevelUp), nameof(GuardLevelQuery)));
                 harmony.Patch(joinCombat, prefix: new HarmonyMethod(typeof(LazyPlaceholderLevelUp), nameof(JoinCombatPrefix)));
-                harmony.Patch(updateIsInCombat, postfix: new HarmonyMethod(typeof(LazyPlaceholderLevelUp), nameof(PlayerCombatPostfix)));
+                harmony.Patch(attackFaction, prefix: new HarmonyMethod(typeof(LazyPlaceholderLevelUp), nameof(AttackFactionPrefix)) { priority = Priority.First });
+                // The base Init only assigns Executor and can be inlined by the runtime.
+                foreach (Type command in new[] { typeof(UnitAttack), typeof(UnitUseAbility), typeof(UnitAttackOfOpportunity), typeof(UnitCustomFreeAttackBase) })
+                {
+                    MethodInfo init = AccessTools.DeclaredMethod(command, "Init", new[] { typeof(UnitEntityData) })
+                        ?? throw new MissingMethodException(command.FullName, "Init");
+                    harmony.Patch(init, prefix: new HarmonyMethod(typeof(LazyPlaceholderLevelUp), nameof(CombatCommandPrefix)) { priority = Priority.First });
+                }
+                harmony.Patch(updateIsInCombat,
+                    prefix: new HarmonyMethod(typeof(LazyPlaceholderLevelUp), nameof(PlayerCombatPrefix)),
+                    postfix: new HarmonyMethod(typeof(LazyPlaceholderLevelUp), nameof(PlayerCombatPostfix)));
                 harmony.Patch(switchFactions, prefix: new HarmonyMethod(typeof(LazyPlaceholderLevelUp), nameof(SwitchFactionsPrefix)));
                 harmony.Patch(resurrect3, prefix: new HarmonyMethod(typeof(LazyPlaceholderLevelUp), nameof(ResurrectPrefix)));
                 harmony.Patch(resurrectFull, prefix: new HarmonyMethod(typeof(LazyPlaceholderLevelUp), nameof(ResurrectPrefix)));
@@ -418,9 +483,10 @@ namespace PerformanceImprove.LoadCleanup
                 harmony.Patch(forceReveal, prefix: new HarmonyMethod(typeof(LazyPlaceholderLevelUp), nameof(InspectUnitPrefix)));
                 harmony.Patch(tryKnowledge, prefix: new HarmonyMethod(typeof(LazyPlaceholderLevelUp), nameof(InspectUnitPrefix)));
                 harmony.Patch(applyUpgraders, prefix: new HarmonyMethod(typeof(LazyPlaceholderLevelUp), nameof(ApplyUpgradersPrefix)));
-                harmony.Patch(tryCreatePlaceholder, postfix: new HarmonyMethod(typeof(LazyPlaceholderLevelUp), nameof(TryCreatePlaceholderPostfix)));
+                harmony.Patch(preSave, prefix: new HarmonyMethod(typeof(LazyPlaceholderLevelUp), nameof(PreSavePrefix)));
                 harmony.Patch(disposeState, prefix: new HarmonyMethod(typeof(LazyPlaceholderLevelUp), nameof(DisposeStatePrefix)));
 
+                LivingSuspended = false;
                 installed = true;
                 entry?.Logger?.Log("Lazy placeholder level-up installed (enabled=" + Enabled + ").");
                 return true;
@@ -456,6 +522,7 @@ namespace PerformanceImprove.LoadCleanup
             try { harmony?.UnpatchAll(Owner); } catch { }
             harmony = null;
             phBlueprint = null;
+            phId = null;
             phIsInGame = null;
             phIsFinallyDead = null;
             phIsOptimizedHide = null;
@@ -466,22 +533,8 @@ namespace PerformanceImprove.LoadCleanup
             contextRuntimeField = null;
             emptyDataContextProp = null;
             emptyDataRuntimeField = null;
-        }
-
-        private static bool IsNonHostile(BlueprintUnit bp, BlueprintFaction factionOverride)
-        {
-            if (bp == null) return false;
-            BlueprintFaction fac = factionOverride ?? bp.Faction;
-            if (fac == null) return false;
-            BlueprintFaction playerFac = Game.Instance?.BlueprintRoot?.PlayerFaction;
-            if (fac.IsDirectlyControllable || fac.AlwaysEnemy || fac.EnemyForEveryone) return false;
-            if (playerFac != null)
-            {
-                if (ReferenceEquals(fac, playerFac)) return false;
-                if (fac.AttackFactions.Contains(playerFac)) return false;
-                if (bp.Faction != null && bp.AttackFactions.Contains(playerFac)) return false;
-            }
-            return true;
+            isImportant = null;
+            canOptimize = null;
         }
 
         internal static EntityFactComponent GetCurrentRuntime()
@@ -515,14 +568,16 @@ namespace PerformanceImprove.LoadCleanup
                 if (!Enabled || !RuntimeOn || __instance == null) return;
                 BlueprintUnit bp = phBlueprint.GetValue(__instance) as BlueprintUnit;
                 BlueprintFaction facOverride = phFaction.GetValue(__instance) as BlueprintFaction;
-                next.Blueprint = bp;
+                next.UnitId = phId.GetValue(__instance) as string;
+                if (bp == null || string.IsNullOrEmpty(next.UnitId)) return;
                 next.IsInGame = (bool)phIsInGame.GetValue(__instance);
                 next.IsFinallyDead = (bool)phIsFinallyDead.GetValue(__instance);
                 next.IsOptimizedHide = (bool)phIsOptimizedHide.GetValue(__instance);
                 next.HasVendorTable = phVendorTable.GetValue(__instance) != null;
                 next.HasDoll = phDollData.GetValue(__instance) != null;
-                next.IsNonHostileFaction = IsNonHostile(bp, facOverride);
-                next.HasUnsafeDeferredFacts = !next.IsFinallyDead && HasUnsafeDeferredFacts(bp);
+                next.IsNonHostileFaction = WrathDeferredNpcViews.Main.IsBlueprintNonHostile(bp, facOverride);
+                next.IsCivilian = WrathDeferredNpcViews.Policy.IsCivilianFaction(bp, facOverride);
+                next.Blueprint = bp;
             }
             catch (Exception ex)
             {
@@ -536,11 +591,15 @@ namespace PerformanceImprove.LoadCleanup
             if (__state != null) scope = __state.Parent;
         }
 
+        internal static bool MatchesPlaceholder(string id, BlueprintUnit blueprint, string unitId, BlueprintUnit original) =>
+            blueprint != null && ReferenceEquals(blueprint, original) && !string.IsNullOrEmpty(id) &&
+            string.Equals(id, unitId, StringComparison.Ordinal);
+
         private static bool OnActivatePrefix(AddClassLevels __instance)
         {
             PlaceholderScope currentScope = scope;
             if (!Enabled || !RuntimeOn || materializingDepth > 0 || currentScope == null ||
-                __instance == null || __instance.DoNotApplyAutomatically)
+                currentScope.Blueprint == null || __instance == null || __instance.DoNotApplyAutomatically)
                 return true;
 
             try
@@ -549,7 +608,19 @@ namespace PerformanceImprove.LoadCleanup
                 if (runtime == null || runtime.IsDisposed) return true;
                 UnitEntityData unit = runtime.Owner as UnitEntityData;
                 UnitDescriptor owner = unit?.Descriptor;
-                if (unit == null || owner == null) return true;
+                if (unit == null || owner?.Stats?.HitPoints == null || owner.State == null || !(runtime.Fact is MainUnitFact) ||
+                    !ReferenceEquals(runtime.SourceBlueprintComponent, __instance) ||
+                    !MatchesPlaceholder(currentScope.UnitId, currentScope.Blueprint, unit.UniqueId, owner.OriginalBlueprint))
+                    return true;
+
+                // SetupUnit restores the saved death flag only after the main fact has activated.
+                // Dangerous initial facts therefore matter even for a saved corpse.
+                bool unsafeFacts = currentScope.IsFinallyDead
+                    ? HasUnsafeDeferredFacts(currentScope.Blueprint)
+                    : LivingSuspended || !currentScope.IsNonHostileFaction ||
+                      !ApprovedLiving(currentScope.Blueprint, __instance, currentScope.IsCivilian) ||
+                      unit.Get<UnitPartNegativeLevels>() != null;
+                if (unsafeFacts && !currentScope.IsFinallyDead) Interlocked.Increment(ref ProtectedLiving);
 
                 bool playerInCombat = Game.Instance?.Player?.IsInCombat == true;
                 DeferReason reason = ClassifyPlaceholderDefer(
@@ -568,10 +639,10 @@ namespace PerformanceImprove.LoadCleanup
                     currentScope.HasVendorTable || unit.Get<UnitPartVendor>() != null,
                     currentScope.IsInGame,
                     currentScope.IsFinallyDead,
-                    currentScope.IsOptimizedHide,
+                    currentScope.IsOptimizedHide || currentScope.IsCivilian,
                     currentScope.IsNonHostileFaction,
                     playerInCombat,
-                    currentScope.HasUnsafeDeferredFacts);
+                    unsafeFacts);
 
                 if (reason == DeferReason.None) return true;
 
@@ -581,13 +652,7 @@ namespace PerformanceImprove.LoadCleanup
                 {
                     if (!table.TryGetValue(unit, out DeferredState state))
                     {
-                        state = new DeferredState
-                        {
-                            Reason = reason
-                        };
-                        table.Add(unit, state);
-                        tracked.Add(new WeakReference<UnitEntityData>(unit));
-                        Interlocked.Increment(ref activeDeferredCount);
+                        state = new DeferredState { Reason = reason };
                         addedUnit = true;
                     }
                     if (state.Materialized) return true;
@@ -608,6 +673,12 @@ namespace PerformanceImprove.LoadCleanup
                     {
                         state.Components.Add(runtime);
                         addedComponent = true;
+                    }
+                    if (addedUnit)
+                    {
+                        table.Add(unit, state);
+                        tracked.Add(new WeakReference<UnitEntityData>(unit));
+                        Interlocked.Increment(ref activeDeferredCount);
                     }
                 }
 
@@ -630,6 +701,15 @@ namespace PerformanceImprove.LoadCleanup
                 RecordFault("OnActivatePrefix", ex);
                 return true;
             }
+        }
+
+        // A summon event in the current rule context can override GetLevels for an unrelated NPC.
+        private static bool GetLevelsPrefix(AddClassLevels __instance, ref int __result)
+        {
+            if (restoring == null || !ReferenceEquals(restoring.SourceBlueprintComponent, __instance) ||
+                !ReferenceEquals(GetCurrentRuntime(), restoring)) return true;
+            __result = __instance.Levels;
+            return false;
         }
 
         private static void OnIsInGameChangedPrefix(UnitEntityData __instance)
@@ -695,28 +775,32 @@ namespace PerformanceImprove.LoadCleanup
             catch (Exception ex) { RecordFault("rulebook", ex); }
         }
 
-        private static void IsUnitLevelLessThanPrefix(IsUnitLevelLessThan __instance)
+        // Evaluators can select a different target on each call. Reuse the game's own selection.
+        private static IEnumerable<CodeInstruction> GuardLevelQuery(IEnumerable<CodeInstruction> instructions, MethodBase original)
         {
-            try
-            {
-                if (Volatile.Read(ref activeDeferredCount) <= 0 || __instance?.Unit == null || !__instance.Unit.CanEvaluate())
-                    return;
-                if (__instance.Unit.TryGetValue(out UnitEntityData unit))
-                    Materialize(unit, "level_condition");
-            }
-            catch (Exception ex) { RecordFault("level_condition", ex); }
+            bool condition = original.DeclaringType == typeof(IsUnitLevelLessThan);
+            var getter = AccessTools.Method(typeof(Evaluator<UnitEntityData>), condition ? "GetValue" : "TryGetValue");
+            var code = instructions.ToList();
+            if (code.Count(i => i.Calls(getter)) != 1)
+                throw new InvalidOperationException("Unexpected unit lookup in " + original.Name);
+            return Transpilers.MethodReplacer(code, getter, AccessTools.Method(typeof(LazyPlaceholderLevelUp),
+                condition ? nameof(GetLevelTarget) : nameof(TryGetLevelTarget)));
         }
 
-        private static void UnitCharacterLevelPrefix(UnitCharacterLevel __instance)
+        private static UnitEntityData GetLevelTarget(Evaluator<UnitEntityData> evaluator)
         {
-            try
-            {
-                if (Volatile.Read(ref activeDeferredCount) <= 0 || __instance?.Unit == null || !__instance.Unit.CanEvaluate())
-                    return;
-                if (__instance.Unit.TryGetValue(out UnitEntityData unit))
-                    Materialize(unit, "level_evaluator");
-            }
+            UnitEntityData unit = evaluator.GetValue();
+            try { if (Volatile.Read(ref activeDeferredCount) > 0) Materialize(unit, "level_condition"); }
+            catch (Exception ex) { RecordFault("level_condition", ex); }
+            return unit;
+        }
+
+        private static bool TryGetLevelTarget(Evaluator<UnitEntityData> evaluator, out UnitEntityData unit)
+        {
+            if (!evaluator.TryGetValue(out unit)) return false;
+            try { if (Volatile.Read(ref activeDeferredCount) > 0) Materialize(unit, "level_evaluator"); }
             catch (Exception ex) { RecordFault("level_evaluator", ex); }
+            return true;
         }
 
         private static void JoinCombatPrefix(UnitCombatState __instance)
@@ -725,12 +809,34 @@ namespace PerformanceImprove.LoadCleanup
             catch (Exception ex) { RecordFault("join_combat", ex); }
         }
 
-        private static void PlayerCombatPostfix(Player __instance)
+        private static void AttackFactionPrefix(UnitDescriptor ___m_Owner)
+        {
+            if (Volatile.Read(ref activeDeferredCount) <= 0) return;
+            try { Materialize(___m_Owner?.Unit, "attack_faction"); }
+            catch (Exception ex) { RecordFault("attack_faction", ex); }
+        }
+
+        private static void CombatCommandPrefix(UnitCommand __instance, UnitEntityData executor)
+        {
+            if (Volatile.Read(ref activeDeferredCount) <= 0) return;
+            try
+            {
+                UnitEntityData target = __instance.TargetUnit;
+                if (executor != null) Materialize(executor, "combat_command");
+                if (target != null && !ReferenceEquals(target, executor)) Materialize(target, "combat_command");
+            }
+            catch (Exception ex) { RecordFault("combat_command", ex); }
+        }
+
+        private static void PlayerCombatPrefix(Player __instance, out bool __state) =>
+            __state = __instance.IsInCombat;
+
+        private static void PlayerCombatPostfix(Player __instance, bool __state)
         {
             try
             {
-                if (__instance != null && __instance.IsInCombat)
-                    MaterializeVisibleInCurrentArea("player_combat");
+                if (!__state && __instance.IsInCombat && Volatile.Read(ref activeDeferredCount) > 0)
+                    MaterializeTracked("player_combat", unit => unit.IsInGame);
             }
             catch (Exception ex) { RecordFault("player_combat", ex); }
         }
@@ -791,14 +897,21 @@ namespace PerformanceImprove.LoadCleanup
             catch (Exception ex) { RecordFault("upgrader", ex); }
         }
 
-        private static void TryCreatePlaceholderPostfix(EntityDataBase __result)
+        // SaveManager may serialize on a worker thread. Finish any full units on the
+        // main thread before PreSave visits their facts, using the game's own predicates.
+        private static void PreSavePrefix(SceneEntitiesState __instance)
         {
+            if (Volatile.Read(ref activeDeferredCount) <= 0) return;
             try
             {
-                if (__result is UnitEntityData fullUnit)
-                    Materialize(fullUnit, "full_serialize");
+                MaterializeTracked("pre_save", unit =>
+                {
+                    if (!ReferenceEquals(unit.HoldingState, __instance)) return false;
+                    try { return isImportant(unit) || !canOptimize(unit); }
+                    catch (Exception ex) { RecordFault("save_eligibility", ex); return true; }
+                });
             }
-            catch (Exception ex) { RecordFault("full_serialize", ex); }
+            catch (Exception ex) { RecordFault("pre_save", ex); }
         }
 
         private static void DisposeStatePrefix()
@@ -808,7 +921,7 @@ namespace PerformanceImprove.LoadCleanup
 
         internal static void Materialize(UnitEntityData unit, string reason)
         {
-            if (unit == null) return;
+            if (unit == null || Volatile.Read(ref activeDeferredCount) <= 0) return;
             DeferredState state;
             lock (trackingLock)
             {
@@ -829,20 +942,22 @@ namespace PerformanceImprove.LoadCleanup
                 return;
             }
 
-            bool wasDead = unit.State.IsFinallyDead;
-            int prevDamage = unit.Damage;
-
             try
             {
                 materializingDepth++;
                 try
                 {
+                    bool wasDead = unit.State.IsFinallyDead;
+                    int prevDamage = unit.Damage;
                     foreach (EntityFactComponent runtime in state.Components)
                     {
                         if (runtime != null && !runtime.IsDisposed && runtime.Fact != null &&
                             !runtime.Fact.IsDisposed && ReferenceEquals(runtime.Owner, unit))
                         {
-                            runtime.Activate();
+                            var previous = restoring;
+                            restoring = runtime;
+                            try { runtime.Activate(); }
+                            finally { restoring = previous; }
                         }
                     }
 
@@ -851,6 +966,11 @@ namespace PerformanceImprove.LoadCleanup
                         state.TempHpModifier.Remove();
                         state.TempHpModifier = null;
                     }
+
+                    // ComponentRuntime catches activation errors internally. A living approved
+                    // commoner must have gained at least one level before this is counted as success.
+                    if (state.Reason != DeferReason.FinallyDead && unit.Progression.CharacterLevel <= 0)
+                        throw new InvalidOperationException("Deferred commoner did not gain a class level");
 
                     foreach (Spellbook sb in unit.Descriptor.Spellbooks)
                         sb.UpdateAllSlotsSize(allowShrink: true);
@@ -886,6 +1006,7 @@ namespace PerformanceImprove.LoadCleanup
             }
             catch (Exception ex)
             {
+                if (state.Reason != DeferReason.FinallyDead) LivingSuspended = true;
                 RecordFault("Materialize:" + reason, ex);
             }
         }
@@ -930,55 +1051,44 @@ namespace PerformanceImprove.LoadCleanup
             }
         }
 
-        private static void MaterializeVisibleInCurrentArea(string reason)
+        private static void MaterializeTracked(string reason, Predicate<UnitEntityData> include)
         {
             List<UnitEntityData> toMaterialize = null;
             lock (trackingLock)
             {
-                for (int i = tracked.Count - 1; i >= 0; i--)
+                int active = 0, keep = 0;
+                for (int i = 0; i < tracked.Count; i++)
                 {
-                    if (!tracked[i].TryGetTarget(out UnitEntityData u) || u == null || u.IsDisposed || u.Destroyed)
+                    if (!tracked[i].TryGetTarget(out UnitEntityData u) || u == null || !table.TryGetValue(u, out _))
+                        continue;
+                    if (u.IsDisposed || u.Destroyed)
                     {
-                        tracked.RemoveAt(i);
+                        table.Remove(u);
                         continue;
                     }
-                    if (!table.TryGetValue(u, out _))
+                    active++;
+                    if (include == null || include(u))
                     {
-                        tracked.RemoveAt(i);
-                        continue;
-                    }
-                    if (u.IsInGame)
                         (toMaterialize ?? (toMaterialize = new List<UnitEntityData>())).Add(u);
+                        continue;
+                    }
+                    tracked[keep++] = tracked[i];
                 }
+                tracked.RemoveRange(keep, tracked.Count - keep);
+                Volatile.Write(ref activeDeferredCount, active);
             }
             if (toMaterialize == null) return;
-            foreach (UnitEntityData u in toMaterialize)
-                Materialize(u, reason);
+            for (int i = toMaterialize.Count - 1; i >= 0; i--)
+                Materialize(toMaterialize[i], reason);
         }
 
-        internal static void FlushAll(string reason)
-        {
-            List<UnitEntityData> toMaterialize = null;
-            lock (trackingLock)
-            {
-                for (int i = tracked.Count - 1; i >= 0; i--)
-                {
-                    if (tracked[i].TryGetTarget(out UnitEntityData u) && u != null && !u.IsDisposed && !u.Destroyed)
-                        (toMaterialize ?? (toMaterialize = new List<UnitEntityData>())).Add(u);
-                }
-                tracked.Clear();
-            }
-            if (toMaterialize == null) return;
-            foreach (UnitEntityData u in toMaterialize)
-                Materialize(u, reason);
-        }
+        internal static void FlushAll(string reason) => MaterializeTracked(reason, null);
 
         private static void ResetTracking()
         {
             lock (trackingLock)
             {
                 table = new ConditionalWeakTable<UnitEntityData, DeferredState>();
-                unsafeFactCache = new ConditionalWeakTable<BlueprintUnit, UnsafeFactCacheEntry>();
                 tracked.Clear();
                 Interlocked.Exchange(ref activeDeferredCount, 0);
             }

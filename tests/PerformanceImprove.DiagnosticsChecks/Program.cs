@@ -64,6 +64,10 @@ internal static class Program
             }
 
             string capped = Path.Combine(dir, "capped.jsonl");
+            bool refusedOverwrite = false;
+            try { using (new LogSink(path, 4096)) { } }
+            catch (IOException) { refusedOverwrite = true; }
+            Check(refusedOverwrite && ReadLines(path).Length == 2, "a name collision does not truncate a prior session");
             using (var sink = new LogSink(capped, 2048))
             {
                 for (int i = 0; i < 200; i++) sink.Write(i, "timing", "method", new string('x', 40));
@@ -71,6 +75,15 @@ internal static class Program
                 long before = sink.Records;
                 sink.Write(999, "timing", "method", "ignored");
                 Check(sink.Records == before, "records after the cap are dropped");
+                Check(sink.Bytes == new FileInfo(capped).Length && sink.Bytes <= 2048,
+                    "byte accounting includes the actual newline written on Windows");
+            }
+
+            using (var sink = new LogSink(Path.Combine(dir, "utf8.jsonl"), 1024))
+            {
+                for (int i = 0; i < 100; i++) sink.Write(i, "x", "msg", "测试");
+                Check(sink.Bytes == new FileInfo(sink.Path).Length && sink.Bytes <= 1024,
+                    "UTF-8 records never overrun the physical byte limit");
             }
 
             var disposed = new LogSink(Path.Combine(dir, "disposed.jsonl"), 4096);

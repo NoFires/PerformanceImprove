@@ -58,17 +58,16 @@ namespace PerformanceImprove.LoadCleanup
 
         internal delegate bool TryGetLoadedEntryDelegate(BlueprintsCache cache, BlueprintGuid guid, out uint offset, out SimpleBlueprint blueprint);
 
-        private static FieldInfo primitiveReaderField;
-        private static FieldInfo primitiveBufferField;
         private static FieldInfo cacheLockField;
         private static TryGetLoadedEntryDelegate tryGetLoadedEntryDelegate;
         private static Action<BlueprintsCache, BlueprintGuid, uint, SimpleBlueprint> setLoadedEntryDelegate;
 
         private static readonly object TagLock = new object();
         private static readonly HashSet<MethodInfo> PatchedTagMethods = new HashSet<MethodInfo>();
-        private static readonly ConcurrentDictionary<MethodInfo, ConcurrentDictionary<string, string>> TagCaches =
-            new ConcurrentDictionary<MethodInfo, ConcurrentDictionary<string, string>>();
-        private static volatile Locale cachedTagLocale = Locale.Sound;
+        private static readonly Dictionary<MethodBase, Dictionary<string, string>> TagCaches =
+            new Dictionary<MethodBase, Dictionary<string, string>>();
+        private static Locale cachedTagLocale;
+        private static object cachedTagPack;
         private static volatile bool startupTagCacheActive;
 
         private static Harmony harmony;
@@ -107,6 +106,7 @@ namespace PerformanceImprove.LoadCleanup
 
         private static Func<object> BuildFactory(Type type)
         {
+            if (type.IsAbstract || type.ContainsGenericParameters) return null;
             try
             {
                 if (type.IsValueType)
@@ -148,9 +148,11 @@ namespace PerformanceImprove.LoadCleanup
             }
             catch
             {
-                // Fall back to FormatterServices below if DynamicMethod cannot target the type.
+                return null;
             }
 
+            // BlueprintReference uses Activator and requires a public constructor.
+            if (typeof(BlueprintReferenceBase).IsAssignableFrom(type)) return null;
             return () => FormatterServices.GetUninitializedObject(type);
         }
 
@@ -191,10 +193,9 @@ namespace PerformanceImprove.LoadCleanup
                     Type.EmptyTypes)
                     ?? throw new MissingMethodException(typeof(PrimitiveSerializer).FullName, "ReadType");
 
-                primitiveReaderField = AccessTools.Field(typeof(PrimitiveSerializer), "m_Reader")
-                    ?? throw new MissingFieldException(typeof(PrimitiveSerializer).FullName, "m_Reader");
-                primitiveBufferField = AccessTools.Field(typeof(PrimitiveSerializer), "m_GuidBuffer")
-                    ?? throw new MissingFieldException(typeof(PrimitiveSerializer).FullName, "m_GuidBuffer");
+                if (AccessTools.Field(typeof(PrimitiveSerializer), "m_Reader")?.FieldType != typeof(BinaryReader) ||
+                    AccessTools.Field(typeof(PrimitiveSerializer), "m_GuidBuffer")?.FieldType != typeof(byte[]))
+                    throw new MissingFieldException(typeof(PrimitiveSerializer).FullName, "m_Reader / m_GuidBuffer");
 
                 MethodInfo cacheInit = AccessTools.DeclaredMethod(typeof(BlueprintsCache), "Init", Type.EmptyTypes)
                     ?? throw new MissingMethodException(typeof(BlueprintsCache).FullName, "Init");
@@ -221,13 +222,14 @@ namespace PerformanceImprove.LoadCleanup
                 harmony.Patch(
                     cacheInit,
                     prefix: new HarmonyMethod(typeof(FastBlueprintLoading), nameof(CacheInitPrefix)) { priority = Priority.First },
-                    postfix: new HarmonyMethod(typeof(FastBlueprintLoading), nameof(CacheInitPostfix)) { priority = Priority.First });
+                    postfix: new HarmonyMethod(typeof(FastBlueprintLoading), nameof(CacheInitPostfix)) { priority = Priority.First },
+                    finalizer: new HarmonyMethod(typeof(FastBlueprintLoading), nameof(CacheInitFinalizer)) { priority = Priority.Last });
                 harmony.Patch(
                     cacheLoad,
                     prefix: new HarmonyMethod(typeof(FastBlueprintLoading), nameof(CacheLoadPrefix)) { priority = Priority.Last });
                 harmony.Patch(
                     menuStart,
-                    postfix: new HarmonyMethod(typeof(FastBlueprintLoading), nameof(MainMenuStartPostfix)) { priority = Priority.Last });
+                    finalizer: new HarmonyMethod(typeof(FastBlueprintLoading), nameof(ReleaseStartupCaches)) { priority = Priority.Last });
 
                 installed = true;
                 entry?.Logger?.Log("Fast blueprint loading installed (enabled=" + Enabled + ").");
@@ -262,8 +264,6 @@ namespace PerformanceImprove.LoadCleanup
             ReleaseStartupCaches();
             try { harmony?.UnpatchAll(Owner); } catch { }
             harmony = null;
-            primitiveReaderField = null;
-            primitiveBufferField = null;
             cacheLockField = null;
             tryGetLoadedEntryDelegate = null;
             setLoadedEntryDelegate = null;
@@ -287,81 +287,49 @@ namespace PerformanceImprove.LoadCleanup
         private static bool CreateObjectPrefix(Type type, ref object __result)
         {
             if (!Enabled || !RuntimeOn || type == null) return true;
-            try
-            {
-                __result = CreateCompiledFactory(type)();
-                Interlocked.Increment(ref FastObjectCreates);
-                return false;
-            }
-            catch
-            {
-                return true;
-            }
+            var factory = CreateCompiledFactory(type);
+            if (factory == null) return true;
+            try { __result = factory(); }
+            catch (Exception ex) { throw new TargetInvocationException(ex); }
+            Interlocked.Increment(ref FastObjectCreates);
+            return false;
         }
 
-        private static bool BlueprintReferencePrefix(object __instance, ref BlueprintReferenceBase obj, Type type)
+        private static bool BlueprintReferencePrefix(BinaryReader ___m_Reader, byte[] ___m_GuidBuffer,
+            ref BlueprintReferenceBase obj, Type type)
         {
-            if (!Enabled || !RuntimeOn || __instance == null || type == null) return true;
-            if (__instance is PrimitiveSerializer ps && ps.WriteMode) return true;
+            if (!Enabled || !RuntimeOn || ___m_Reader == null || ___m_GuidBuffer?.Length != 16 || type == null ||
+                type.IsAbstract || !typeof(BlueprintReferenceBase).IsAssignableFrom(type)) return true;
 
-            try
-            {
-                BinaryReader reader = primitiveReaderField?.GetValue(__instance) as BinaryReader;
-                byte[] buf = primitiveBufferField?.GetValue(__instance) as byte[];
-                if (reader == null || buf == null || buf.Length != 16) return true;
-
-                int offset = 0;
-                while (offset < 16)
-                {
-                    int read = reader.Read(buf, offset, 16 - offset);
-                    if (read <= 0) break;
-                    offset += read;
-                }
-
-                BlueprintGuid guid;
-                if (offset == 16)
-                {
-                    guid = new BlueprintGuid(buf);
-                }
-                else
-                {
-                    byte[] partial = new byte[offset];
-                    Buffer.BlockCopy(buf, 0, partial, 0, offset);
-                    guid = new BlueprintGuid(partial);
-                }
-
-                if (!(CreateCompiledFactory(type)() is BlueprintReferenceBase created))
-                    return true;
-
-                created.ReadGuidFromGuid(guid);
-                obj = created;
-                Interlocked.Increment(ref FastBlueprintRefs);
-                return false;
-            }
-            catch
-            {
-                return true;
-            }
+            var factory = CreateCompiledFactory(type);
+            if (factory == null) return true;
+            // Native fallback after a read would consume the next field a second time.
+            ReadGuid(___m_Reader, ___m_GuidBuffer);
+            var guid = new BlueprintGuid(___m_GuidBuffer);
+            try { obj = (BlueprintReferenceBase)factory(); }
+            catch (Exception ex) { throw new TargetInvocationException(ex); }
+            obj.ReadGuidFromGuid(guid);
+            Interlocked.Increment(ref FastBlueprintRefs);
+            return false;
         }
 
-        private static bool ReadTypePrefix(object __instance, ref Type __result)
+        private static void ReadGuid(BinaryReader reader, byte[] buf)
         {
-            if (!Enabled || !RuntimeOn || __instance == null) return true;
-
-            BinaryReader reader = primitiveReaderField?.GetValue(__instance) as BinaryReader;
-            byte[] buf = primitiveBufferField?.GetValue(__instance) as byte[];
-            if (reader == null || buf == null || buf.Length != 16) return true;
-
             int offset = 0;
             while (offset < 16)
             {
                 int read = reader.Read(buf, offset, 16 - offset);
-                if (read <= 0) break;
+                if (read <= 0) throw new EndOfStreamException("Incomplete blueprint GUID.");
                 offset += read;
             }
-            if (offset < 16) Array.Clear(buf, offset, 16 - offset);
+        }
 
-            var guid = new Guid(buf);
+        private static bool ReadTypePrefix(BinaryReader ___m_Reader, byte[] ___m_GuidBuffer, ref Type __result)
+        {
+            if (!Enabled || !RuntimeOn || ___m_Reader == null || ___m_GuidBuffer?.Length != 16) return true;
+
+            ReadGuid(___m_Reader, ___m_GuidBuffer);
+            var guid = new Guid(___m_GuidBuffer);
             if (guid == Guid.Empty)
             {
                 __result = null;
@@ -392,6 +360,8 @@ namespace PerformanceImprove.LoadCleanup
         private static void CacheInitPrefix()
         {
             if (!Enabled || !RuntimeOn) return;
+            ReleaseStartupPackOnly();
+            TypeByGuidCache.Clear();
             try
             {
                 InstallEncyclopediaTagCaches();
@@ -531,16 +501,20 @@ namespace PerformanceImprove.LoadCleanup
             }
         }
 
-        private static void MainMenuStartPostfix()
+        private static void CacheInitFinalizer(Exception __exception)
         {
-            ReleaseStartupCaches();
+            if (__exception != null) ReleaseStartupCaches();
         }
 
         internal static void ReleaseStartupCaches()
         {
             ReleaseStartupPackOnly();
-            startupTagCacheActive = false;
-            TagCaches.Clear();
+            lock (TagLock)
+            {
+                startupTagCacheActive = false;
+                TagCaches.Clear();
+                cachedTagPack = null;
+            }
         }
 
         private static void ReleaseStartupPackOnly()
@@ -687,9 +661,12 @@ namespace PerformanceImprove.LoadCleanup
         private static void InstallEncyclopediaTagCaches()
         {
             if (harmony == null) return;
-            startupTagCacheActive = true;
-            try { cachedTagLocale = LocalizationManager.CurrentLocale; }
-            catch { cachedTagLocale = Locale.enGB; }
+            lock (TagLock)
+            {
+                TagCaches.Clear();
+                cachedTagPack = null;
+                startupTagCacheActive = true;
+            }
 
             var prefix = new HarmonyMethod(typeof(FastBlueprintLoading), nameof(TagEncyclopediaPrefix)) { priority = Priority.First };
             var postfix = new HarmonyMethod(typeof(FastBlueprintLoading), nameof(TagEncyclopediaPostfix)) { priority = Priority.First };
@@ -727,7 +704,6 @@ namespace PerformanceImprove.LoadCleanup
                         if (!PatchedTagMethods.Add(method)) continue;
                     }
 
-                    TagCaches.TryAdd(method, new ConcurrentDictionary<string, string>(StringComparer.Ordinal));
                     harmony.Patch(method, prefix: prefix, postfix: postfix);
                     patchedCount++;
                 }
@@ -759,43 +735,46 @@ namespace PerformanceImprove.LoadCleanup
                    name == "PerformanceImprove";
         }
 
-        private static bool TagEncyclopediaPrefix(MethodBase __originalMethod, string __0, ref string __result, out bool __state)
+        private static bool TagEncyclopediaPrefix(MethodBase __originalMethod, string __0, ref string __result,
+            out Dictionary<string, string> __state)
         {
-            __state = false;
+            __state = null;
             if (!startupTagCacheActive || !Enabled || !RuntimeOn || string.IsNullOrEmpty(__0)) return true;
-            if (!(__originalMethod is MethodInfo mi) || !TagCaches.TryGetValue(mi, out ConcurrentDictionary<string, string> cache))
-                return true;
 
-            try
+            Locale locale;
+            try { locale = LocalizationManager.CurrentLocale; }
+            catch { return true; }
+            lock (TagLock)
             {
-                Locale nowLocale = LocalizationManager.CurrentLocale;
-                if (nowLocale != cachedTagLocale)
+                if (!startupTagCacheActive) return true;
+                if (locale != cachedTagLocale || !ReferenceEquals(cachedTagPack, LocalizationManager.CurrentPack))
                 {
-                    cachedTagLocale = nowLocale;
-                    foreach (ConcurrentDictionary<string, string> c in TagCaches.Values)
-                        c.Clear();
+                    cachedTagLocale = locale;
+                    cachedTagPack = LocalizationManager.CurrentPack;
+                    TagCaches.Clear();
                 }
-            }
-            catch { }
 
-            if (cache.TryGetValue(__0, out string cached))
-            {
-                __result = cached;
-                Interlocked.Increment(ref TagCacheHits);
-                return false;
+                if (!TagCaches.TryGetValue(__originalMethod, out var cache))
+                    TagCaches[__originalMethod] = cache = new Dictionary<string, string>(StringComparer.Ordinal);
+                if (cache.TryGetValue(__0, out string cached))
+                {
+                    __result = cached;
+                    Interlocked.Increment(ref TagCacheHits);
+                    return false;
+                }
+                // Carry the exact cache across the call. A locale change detaches it from new lookups.
+                __state = cache;
+                return true;
             }
-
-            __state = true;
-            return true;
         }
 
-        private static void TagEncyclopediaPostfix(MethodBase __originalMethod, string __0, string __result, bool __state)
+        private static void TagEncyclopediaPostfix(string __0, string __result, Dictionary<string, string> __state)
         {
-            if (!__state || !startupTagCacheActive || string.IsNullOrEmpty(__0) || __result == null) return;
-            if (__originalMethod is MethodInfo mi && TagCaches.TryGetValue(mi, out ConcurrentDictionary<string, string> cache))
+            if (__state == null || !startupTagCacheActive || string.IsNullOrEmpty(__0) || __result == null) return;
+            lock (TagLock)
             {
-                if (cache.Count < 8192)
-                    cache.TryAdd(__0, __result);
+                if (__state.Count < 8192)
+                    __state[__0] = __result;
             }
         }
 

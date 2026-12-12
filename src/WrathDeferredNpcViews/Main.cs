@@ -59,6 +59,8 @@ namespace WrathDeferredNpcViews
         private static Settings settings;
         private const int Capacity = 4096;
         private static WeakWorkSet<UnitEntityData> work = new WeakWorkSet<UnitEntityData>(Capacity);
+        private static readonly List<UnitEntityData> scanBuffer = new List<UnitEntityData>();
+        private static readonly List<Vector3> anchors = new List<Vector3>();
         private static readonly FieldInfo dummyFlag = AccessTools.Field(typeof(UnitEntityData), "<HasDummyView>k__BackingField");
         private static readonly FieldInfo sleepExtra = AccessTools.Field(typeof(SpawnerOptimizedUnit), "m_SleepWhenFarAway");
         private static readonly FieldInfo interactions = AccessTools.Field(typeof(UnitPartInteractions), "m_Interactions");
@@ -233,14 +235,23 @@ namespace WrathDeferredNpcViews
         }
         public static void ResetSession() { session = false; barrier = true; generation++; work = new WeakWorkSet<UnitEntityData>(Capacity); }
 
-        private static bool IsBlueprintNonHostile(BlueprintUnit bp, BlueprintFaction factionOverride)
+        private static bool ContainsFaction(ReferenceArrayProxy<BlueprintFaction, BlueprintFactionReference> factions, BlueprintFaction target)
+        {
+            for (int i = 0; i < factions.Length; i++)
+                if (ReferenceEquals(factions[i], target)) return true;
+            return false;
+        }
+
+        internal static bool IsBlueprintNonHostile(BlueprintUnit bp, BlueprintFaction factionOverride)
         {
             if (bp == null) return false;
             BlueprintFaction fac = factionOverride ?? bp.Faction;
             BlueprintFaction playerFac = Game.Instance?.BlueprintRoot?.PlayerFaction;
             bool hasFac = fac != null;
-            bool attacksPlayer = playerFac != null && hasFac && fac.AttackFactions.Contains(playerFac);
-            bool unitAttacksPlayer = playerFac != null && bp.Faction != null && bp.AttackFactions.Contains(playerFac);
+            bool attacksPlayer = playerFac != null && hasFac && ContainsFaction(fac.AttackFactions, playerFac);
+            var overrides = bp.FactionOverrides;
+            bool unitAttacksPlayer = playerFac != null && overrides != null &&
+                ContainsFaction(overrides.AttackFactionsToAdd, playerFac) && !ContainsFaction(overrides.AttackFactionsToRemove, playerFac);
             return Policy.IsNonHostileFaction(
                 hasFac,
                 hasFac && fac.IsDirectlyControllable,
@@ -261,24 +272,17 @@ namespace WrathDeferredNpcViews
                 unit.Get<UnitPartDollData>() != null || unit.GetActivePolymorph().Component != null ||
                 unit.SavedRagdoll != null || unit.SavedDismemberment != null || unit.Get<UnitPartRoaming>() != null || !unit.Commands.Empty)
                 return false;
-            if (settings.AllPeacefulAreas)
-            {
-                string bpGuid = unit.Blueprint?.AssetGuid.ToString();
-                if (!Guid.TryParseExact(bpGuid, "N", out var parsed) || parsed == Guid.Empty) return false;
-                if (unit.Descriptor.IsEssentialForGame || unit.Get<UnitPartVendor>() != null || unit.Get<UnitPartOptimizeWhenHidden>() == null)
-                    return false;
-                if (!IsBlueprintNonHostile(unit.Blueprint, unit.Faction) || unit.IsPlayersEnemy)
-                    return false;
-                BlueprintFaction playerFac = Game.Instance?.BlueprintRoot?.PlayerFaction;
-                if (playerFac != null && unit.AttackFactions.Contains(playerFac))
-                    return false;
-                return true;
-            }
-            if (!Policy.Allowed(Area, unit.Blueprint?.AssetGuid.ToString(), settings.AllNonPartyNpcs) ||
-                (!settings.AllNonPartyNpcs && requireExtra && !unit.IsExtra))
+            if (!Policy.AllowedBlueprint(unit.Blueprint, unit.Faction, settings.AllNonPartyNpcs) ||
+                unit.Descriptor.IsEssentialForGame || unit.Get<UnitPartVendor>() != null ||
+                !IsBlueprintNonHostile(unit.Blueprint, unit.Faction) || unit.IsPlayersEnemy)
                 return false;
+            BlueprintFaction playerFac = Game.Instance?.BlueprintRoot?.PlayerFaction;
+            if (playerFac != null && unit.AttackFactions.Contains(playerFac)) return false;
+            if (!settings.AllNonPartyNpcs && unit.AttackFactions.GetEnumerator().MoveNext()) return false;
+            if (settings.AllPeacefulAreas) return unit.Get<UnitPartOptimizeWhenHidden>() != null;
+            if (!string.Equals(Area, Policy.AreaId, StringComparison.OrdinalIgnoreCase)) return false;
             if (settings.AllNonPartyNpcs) return true;
-            if (!unit.Faction.Peaceful) return false;
+            if (requireExtra && !unit.IsExtra) return false;
             var part = unit.Get<UnitPartInteractions>();
             return part == null || ((ICollection)interactions.GetValue(part)).Count == 0;
         }
@@ -303,21 +307,13 @@ namespace WrathDeferredNpcViews
             {
                 if (!CanDefer) return;
                 scope.Blueprint = __instance.Blueprint;
+                if (!Policy.AllowedBlueprint(scope.Blueprint, null, settings.AllNonPartyNpcs) ||
+                    scope.Blueprint.IsCompanion || !IsBlueprintNonHostile(scope.Blueprint, null)) return;
                 var optimization = __instance.GetComponent<SpawnerOptimizedUnit>();
-                if (settings.AllPeacefulAreas)
-                {
-                    string bpGuid = scope.Blueprint?.AssetGuid.ToString();
-                    scope.Eligible = Guid.TryParseExact(bpGuid, "N", out var parsed) && parsed != Guid.Empty &&
-                        optimization != null && optimization.SimplifyWhenHidden && !(scope.Blueprint?.IsCompanion == true) &&
-                        IsBlueprintNonHostile(scope.Blueprint, null) &&
-                        (settings.AllNonPartyNpcs || (scope.Blueprint.Faction.Peaceful && (bool)sleepExtra.GetValue(optimization)));
-                }
-                else
-                {
-                    scope.Eligible = Policy.Allowed(Area, scope.Blueprint?.AssetGuid.ToString(), settings.AllNonPartyNpcs) &&
-                        scope.Blueprint?.Faction != null && !scope.Blueprint.Faction.IsDirectlyControllable &&
-                        (settings.AllNonPartyNpcs || (optimization != null && scope.Blueprint.Faction.Peaceful && (bool)sleepExtra.GetValue(optimization)));
-                }
+                if (!settings.AllNonPartyNpcs && (optimization == null || !(bool)sleepExtra.GetValue(optimization))) return;
+                scope.Eligible = settings.AllPeacefulAreas
+                    ? optimization != null && optimization.SimplifyWhenHidden
+                    : string.Equals(Area, Policy.AreaId, StringComparison.OrdinalIgnoreCase);
             }
             catch (Exception ex) { Fault("spawner_guard", ex); }
         }
@@ -346,7 +342,7 @@ namespace WrathDeferredNpcViews
                     phDollData.GetValue(__instance) != null,
                     phRagdoll.GetValue(__instance) != null,
                     phDismemberment.GetValue(__instance) != null,
-                    bp != null,
+                    Policy.AllowedBlueprint(bp, facOverride, settings.AllNonPartyNpcs),
                     bp?.IsCompanion == true,
                     IsBlueprintNonHostile(bp, facOverride),
                     phRoaming.GetValue(__instance) != null);
@@ -511,6 +507,7 @@ namespace WrathDeferredNpcViews
         }
         private static bool Flush(string reason)
         {
+            if (!work.MayHavePending) return true;
             bool success = true;
             foreach (var unit in work.Snapshot()) success &= Warm(unit, reason);
             return success;
@@ -572,54 +569,61 @@ namespace WrathDeferredNpcViews
         private static Policy.WarmKind WarmOne(bool allowOffscreen, out bool skippedOffscreen)
         {
             skippedOffscreen = false;
+            if (!work.MayHavePending) return Policy.WarmKind.None;
+            try { return ScanAndWarm(allowOffscreen, out skippedOffscreen); }
+            finally { scanBuffer.Clear(); }
+        }
+
+        private static Policy.WarmKind ScanAndWarm(bool allowOffscreen, out bool skippedOffscreen)
+        {
+            skippedOffscreen = false;
+            work.Snapshot(scanBuffer);
+            if (scanBuffer.Count == 0) return Policy.WarmKind.None;
             var camera = Game.Instance.UI?.GetCameraRig()?.Camera;
-            var anchors = Game.Instance.State.Units.All.Where(u => u.IsDirectlyControllable && u.IsInGame && !u.IsDisposed).ToArray();
+            anchors.Clear();
+            foreach (var u in Game.Instance.State.Units.All)
+                if (u.IsDirectlyControllable && u.IsInGame && !u.IsDisposed) anchors.Add(u.Position);
             UnitEntityData chosen = null;
             Policy.WarmKind chosenKind = Policy.WarmKind.None;
             double best = double.PositiveInfinity;
-            string reason = "proximity";
-            foreach (var unit in work.Snapshot())
+            foreach (var unit in scanBuffer)
             {
                 if (unit.IsDisposed || unit.Destroyed || unit.DestroyMark)
                 { work.Complete(unit); continue; }
                 if (unit.View == null) continue;
                 if (!unit.View.IsOptimizationDummy) { work.Complete(unit); continue; }
+                if (barrier || anchors.Count == 0 || camera == null || !Safe(unit))
+                    return Warm(unit, "state_changed") ? Policy.WarmKind.Urgent : Policy.WarmKind.None;
+                var position = unit.Position;
                 double distance = double.PositiveInfinity;
                 foreach (var anchor in anchors)
                 {
-                    var delta = anchor.Position - unit.Position;
+                    var delta = anchor - position;
                     distance = Math.Min(distance, delta.x * delta.x + delta.z * delta.z);
                 }
-                bool inCamera = false;
-                bool inViewport = false;
-                if (camera != null)
+                if (double.IsNaN(distance) || double.IsInfinity(distance))
+                    return Warm(unit, "invalid_distance") ? Policy.WarmKind.Urgent : Policy.WarmKind.None;
+                var point = camera.WorldToViewportPoint(position + Vector3.up);
+                bool inCamera = point.z > 0 && point.x >= -0.4 && point.x <= 1.4 && point.y >= -0.4 && point.y <= 1.4;
+                bool inViewport = point.z > 0 && point.x >= -0.05 && point.x <= 1.05 && point.y >= -0.05 && point.y <= 1.05;
+                if (Policy.NeedsFull(true, true, true, inCamera, distance, settings.PrewarmRadius))
                 {
-                    var point = camera.WorldToViewportPoint(unit.Position + Vector3.up);
-                    inCamera = point.z > 0 && point.x >= -0.4 && point.x <= 1.4 && point.y >= -0.4 && point.y <= 1.4;
-                    inViewport = point.z > 0 && point.x >= -0.05 && point.x <= 1.05 && point.y >= -0.05 && point.y <= 1.05;
-                }
-                bool urgent = barrier || !Safe(unit) || unit.IsInCombat || HasBlockingCutscene(unit) || anchors.Length == 0 || camera == null;
-                if (Policy.NeedsFull(!urgent, anchors.Length != 0, camera != null, inCamera, distance, settings.PrewarmRadius))
-                {
-                    Policy.WarmKind candidateKind = urgent
-                        ? Policy.WarmKind.Urgent
-                        : inViewport ? Policy.WarmKind.Viewport : Policy.WarmKind.OffscreenPrewarm;
+                    Policy.WarmKind candidateKind = inViewport ? Policy.WarmKind.Viewport : Policy.WarmKind.OffscreenPrewarm;
                     if (candidateKind == Policy.WarmKind.OffscreenPrewarm && !allowOffscreen)
                     {
                         skippedOffscreen = true;
                         continue;
                     }
-                    double priority = urgent ? -3 : inViewport ? -2 : inCamera ? -1 : distance;
+                    double priority = inViewport ? -2 : inCamera ? -1 : distance;
                     if (chosen == null || priority < best)
                     {
                         chosen = unit;
                         chosenKind = candidateKind;
                         best = priority;
-                        reason = urgent ? "state_changed" : "proximity";
                     }
                 }
             }
-            return (chosen != null && Warm(chosen, reason)) ? chosenKind : Policy.WarmKind.None;
+            return (chosen != null && Warm(chosen, "proximity")) ? chosenKind : Policy.WarmKind.None;
         }
 
         internal static void Update(UnityModManager.ModEntry _, float dt)
@@ -631,7 +635,7 @@ namespace WrathDeferredNpcViews
                 if (!AreaChapterOk(Game.Instance.Player.Chapter) || Game.Instance.Player.IsInCombat) barrier = true;
                 if (now >= nextLog) { nextLog = now + 15; Log("snapshot"); }
                 // Initial loading keeps distant views deferred. Scripts above have synchronous escape paths.
-                if (Loading || now < nextScan || now < nextRetry) return;
+                if (!work.MayHavePending || now < nextScan || now < nextRetry || Loading) return;
                 float frameDt = Time.unscaledDeltaTime > 0f ? Time.unscaledDeltaTime : dt;
                 GetPendingAtlasCounts(out int atlasPending, out int dxtPending);
                 bool backpressure = Policy.ShouldDeferNonUrgentWarm(frameDt, atlasPending, dxtPending);
@@ -706,8 +710,8 @@ namespace WrathDeferredNpcViews
             bool all = GUILayout.Toggle(
                 settings.AllNonPartyNpcs,
                 zh
-                    ? "覆盖所有非队友 NPC（关闭则仅限 4 种常见平民）"
-                    : "Include all non-party NPCs (otherwise 4 commoner types only)");
+                    ? "覆盖符合安全条件的非队友 NPC（关闭则仅限不会参战的和平平民）"
+                    : "Include eligible non-party NPCs (turn off for peaceful noncombatants only)");
             if (all != settings.AllNonPartyNpcs && Flush("scope_changed")) settings.AllNonPartyNpcs = all;
 
             bool placeholders = GUILayout.Toggle(
@@ -740,8 +744,8 @@ namespace WrathDeferredNpcViews
 
             GUILayout.Label(
                 zh
-                    ? $"模型状态：已延迟 {deferred} | 已恢复 {warmed} | 待加载 {work.Snapshot().Count} | 失败 {failed}"
-                    : $"Model status: deferred {deferred} | restored {warmed} | pending {work.Snapshot().Count} | failures {failed}",
+                    ? $"模型状态：已延迟 {deferred} | 已恢复 {warmed} | 待加载 {work.PendingCount} | 失败 {failed}"
+                    : $"Model status: deferred {deferred} | restored {warmed} | pending {work.PendingCount} | failures {failed}",
                 resolvedStatus);
             GUILayout.Label(
                 zh
@@ -774,7 +778,7 @@ namespace WrathDeferredNpcViews
         {
             try
             {
-                csv?.Row(clock.Elapsed.TotalSeconds, reason, work.Snapshot().Count, deferred, warmed, failed, capacitySkips,
+                csv?.Row(clock.Elapsed.TotalSeconds, reason, work.PendingCount, deferred, warmed, failed, capacitySkips,
                     createCalls, createTicks * 1000.0 / Stopwatch.Frequency, spawnCalls, spawnTicks * 1000.0 / Stopwatch.Frequency,
                     settings?.ProfileOnly ?? true, barrier);
                 if (reason == "snapshot" || reason.StartsWith("begin_") || reason.StartsWith("failure_") || reason == "disabled") csv?.Flush();

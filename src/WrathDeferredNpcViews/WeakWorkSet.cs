@@ -6,37 +6,54 @@ namespace WrathDeferredNpcViews
 {
     internal sealed class WeakWorkSet<T> where T : class
     {
-        private sealed class State { internal bool Done; }
+        private sealed class State
+        {
+            internal readonly WeakReference<T> Target;
+            internal bool Done;
+            internal State(T target) { Target = new WeakReference<T>(target); }
+        }
         private readonly ConditionalWeakTable<T, State> states = new ConditionalWeakTable<T, State>();
-        private readonly List<WeakReference<T>> pending = new List<WeakReference<T>>();
+        private readonly List<State> pending = new List<State>();
         private readonly int capacity;
         internal WeakWorkSet(int capacity) { this.capacity = capacity; }
         internal bool Add(T item)
         {
             if (states.TryGetValue(item, out _)) return false;
             if (!HasCapacity) return false;
-            states.Add(item, new State());
-            pending.Add(new WeakReference<T>(item));
+            var state = new State(item);
+            states.Add(item, state);
+            pending.Add(state);
             return true;
         }
         internal bool Contains(T item) => item != null && states.TryGetValue(item, out var s) && !s.Done;
         internal bool HasCapacity
         {
-            get { if (pending.Count >= capacity) Prune(); return pending.Count < capacity; }
+            get { return pending.Count < capacity || PendingCount < capacity; }
         }
         internal bool Seen(T item) => item != null && states.TryGetValue(item, out _);
         internal void Complete(T item) { if (states.TryGetValue(item, out var s)) s.Done = true; }
-        internal List<T> Snapshot()
+        internal bool MayHavePending => pending.Count > 0;
+        internal int PendingCount => Compact(null);
+        internal List<T> Snapshot(List<T> buffer = null)
         {
-            Prune();
-            var result = new List<T>();
-            foreach (var reference in pending) if (reference.TryGetTarget(out var target)) result.Add(target);
-            return result;
+            if (buffer == null) buffer = new List<T>(pending.Count);
+            else buffer.Clear();
+            Compact(buffer);
+            return buffer;
         }
-        private void Prune()
+        private int Compact(List<T> buffer)
         {
-            for (int i = pending.Count - 1; i >= 0; --i)
-                if (!pending[i].TryGetTarget(out var target) || !Contains(target)) pending.RemoveAt(i);
+            int live = 0;
+            for (int i = 0; i < pending.Count; i++)
+            {
+                State state = pending[i];
+                if (state.Done || !state.Target.TryGetTarget(out var target)) continue;
+                if (live != i) pending[live] = state;
+                live++;
+                buffer?.Add(target);
+            }
+            if (live < pending.Count) pending.RemoveRange(live, pending.Count - live);
+            return live;
         }
     }
 }

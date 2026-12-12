@@ -52,6 +52,7 @@ internal static class Program
             RunCrashGuardTests(tempRoot);
             RunLocalizationTests();
             RunFrameStatsTests();
+            GuardChecks.Run(Check);
             RunGameMetadataAndHarmonyTests();
             RunFastReflectionBakeTests();
             Console.WriteLine($"{checks} checks passed");
@@ -258,6 +259,8 @@ internal static class Program
               Math.Abs(sum.MsInOver50 - 400.0) < 0.001 && sum.LongWithGc == 1 && sum.Gc0Delta == 1,
             "FrameBucketStats counts thresholds and LongWithGc accurately");
         Check(bucket.Frames == 0 && bucket.WorstMs == 0.0, "SnapshotAndReset clears bucket");
+        Check(sum.Histogram == "49:1,50:1,100:1,250:1" && sum.P50Ms == 50.5 && sum.P95Ms == 250,
+            "sparse histogram preserves threshold boundaries, median and P95");
 
         // 2. P99 accuracy and overflow bin
         var p99Stats = new FrameBucketStats();
@@ -271,12 +274,15 @@ internal static class Program
         for (int i = 0; i < 2; i++) overflow.Add(1500.0, 0);
         var ovSum = overflow.SnapshotAndReset("ingame");
         Check(ovSum.WorstMs == 1500.0 && ovSum.P99Ms == 1500.0, "overflow bin >1000ms preserves worst and P99");
+        Check(ovSum.Histogram == "10:98,1000:2", "histogram count stays bounded for long stalls");
 
         // 3. Window aggregator isolates buckets and respects 60s flush
         var agg = new FrameAggregator(60.0);
         agg.Add(1.0, 16.0, 0, FrameBucket.Menu);
         agg.Add(10.0, 20.0, 0, FrameBucket.Loading);
         agg.Add(60.9, 20.0, 1, FrameBucket.Ingame);
+        Check(agg.Snapshot(FrameBucket.Ingame).Frames == 1 && agg.Snapshot(FrameBucket.Loading).Histogram == null,
+            "live readout does not flush or serialize the frame window");
         Check(agg.FlushIfDue(60.9, false).Count == 0, "does not flush before 60s elapsed");
         var flushed = agg.FlushIfDue(61.0, false);
         Check(flushed.Count == 3 &&
@@ -287,6 +293,16 @@ internal static class Program
         Check(agg.FlushIfDue(61.5, true).Count == 0, "post-flush force with no new frames emits nothing");
         agg.Add(62.0, 10.0, 0, FrameBucket.Ingame);
         Check(agg.FlushIfDue(62.5, true).Count == 1, "force=true flushes partial window");
+        Check(agg.Segment == 1 && agg.Snapshot(FrameBucket.Ingame).Frames == 2 && agg.Snapshot(FrameBucket.Menu).Frames == 1,
+            "measurement keeps all frames across periodic log windows, separate from menu frames");
+        agg.NextSegment();
+        Check(agg.Segment == 2 && agg.Previous(FrameBucket.Ingame).AvgMs == 15 && agg.Snapshot(FrameBucket.Ingame).Frames == 0,
+            "starting a new measurement retains only the last segment for comparison");
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 10000; i++) agg.Add(63, 16, 0, FrameBucket.Ingame);
+        Check(GC.GetAllocatedBytesForCurrentThread() == before, "recording 10000 frames has no managed allocations");
+        Check(agg.Snapshot(FrameBucket.Ingame).Frames == 10000 && agg.Previous(FrameBucket.Ingame).Frames == 2,
+            "new measurements do not contaminate the previous segment");
     }
 
     private static void RunGameMetadataAndHarmonyTests()

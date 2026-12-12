@@ -58,6 +58,46 @@ internal static class Program
             Check(!group.Enable(true, true) && !group.Enabled && !group.Lifecycle.Initialized && !group.Npc.Initialized, "both rejected initializations fail the host cleanly");
             Check(group.Enable(false, false) && group.Enabled, "all features off is a valid configuration");
 
+            var brokenLog = new Fake("log", calls) { ThrowInitialize = true };
+            group = new FeatureGroup(new Fake("life", calls).Slot(), npc.Slot(), diagnostics: brokenLog.Slot());
+            Check(group.Enable(true, false, diagnostics: true) && group.Lifecycle.Active &&
+                !group.Diagnostics.Active && group.Diagnostics.Error != null,
+                "a failed diagnostic sink cannot block performance features");
+            group.Unload();
+            Check(!group.Enable(false, false, diagnostics: true) && !group.Enabled,
+                "diagnostics-only failure reports an inactive host");
+            Check(group.Diagnostics.Set(false) && group.Diagnostics.Error == null,
+                "unchecking a failed feature dismisses its stale error");
+            var spell = new Fake("spell", calls);
+            group = new FeatureGroup(lifecycle.Slot(), npc.Slot(), diagnostics: brokenLog.Slot(), spellbook: spell.Slot());
+            Check(group.Enable(false, false, spellbook: true) && group.Spellbook.Active && !group.Diagnostics.Initialized,
+                "spellbook-only mode installs without opening diagnostics");
+            brokenLog.ThrowInitialize = false;
+            Check(group.Diagnostics.Set(true) && group.Diagnostics.Set(false) && group.Spellbook.Active,
+                "switching diagnostics on and off leaves preview optimization active");
+            Check(group.Diagnostics.Set(true) && group.Spellbook.Set(false) && group.Diagnostics.Active,
+                "switching spellbook optimization off leaves logging active");
+            Check(group.Disable() && group.Enable(false, false, diagnostics: true, spellbook: true) &&
+                group.Spellbook.Active && group.Diagnostics.Active && group.Unload() &&
+                !group.Spellbook.Initialized && !group.Diagnostics.Initialized,
+                "master re-enable and unload manage both independent slots");
+            var spellSlot = spell.Slot();
+            bool observed = false;
+            bool OpenLog() { observed = spellSlot.Active; return true; }
+            var logSlot = new FeatureSlot(OpenLog, active => !active || OpenLog(), () => true, _ => { });
+            group = new FeatureGroup(lifecycle.Slot(), npc.Slot(), diagnostics: logSlot, spellbook: spellSlot);
+            Check(group.Enable(false, false, diagnostics: true, spellbook: true) && observed && group.Disable(),
+                "session starts after spellbook installation and records its active state");
+            Check(group.Enable(false, false, diagnostics: true) && !observed && group.Unload(),
+                "a later session sees the disabled spellbook state");
+            spell.FailInitialize = true;
+            Check(group.Enable(false, false, diagnostics: true, spellbook: true) && !observed &&
+                spellSlot.Error != null && group.Unload(), "a rejected spellbook install cannot mark a session as optimized");
+            group = new FeatureGroup(lifecycle.Slot(), npc.Slot(), progression: new Fake("panel", calls).Slot());
+            Check(group.Enable(false, false, progression: true) && group.Progression.Active &&
+                group.Disable() && !group.Progression.Active && group.Unload() && !group.Progression.Initialized,
+                "only the progression panel can be selected and released independently");
+
             var configuration = new Configuration { LifecycleCleanup = false, DeferredNpcViews = true };
             configuration.Npc.ProfileOnly = true; configuration.Npc.AllNonPartyNpcs = false; configuration.Npc.PrewarmRadius = 73;
             var serializer = new XmlSerializer(typeof(Configuration)); string xml;
@@ -129,8 +169,8 @@ internal static class Program
             if (string.IsNullOrWhiteSpace(en) || en.Any(c => c >= '\u4e00' && c <= '\u9fff'))
                 throw new Exception("English translation missing or contains CJK characters for key: " + key);
 
-            var zhPlaceholders = Regex.Matches(zh, @"\{(\d+)\}").Cast<Match>().Select(m => m.Groups[1].Value).Distinct().OrderBy(x => x).ToArray();
-            var enPlaceholders = Regex.Matches(en, @"\{(\d+)\}").Cast<Match>().Select(m => m.Groups[1].Value).Distinct().OrderBy(x => x).ToArray();
+            var zhPlaceholders = Regex.Matches(zh, @"\{(\d+)(?::[^}]+)?\}").Cast<Match>().Select(m => m.Groups[1].Value).Distinct().OrderBy(x => x).ToArray();
+            var enPlaceholders = Regex.Matches(en, @"\{(\d+)(?::[^}]+)?\}").Cast<Match>().Select(m => m.Groups[1].Value).Distinct().OrderBy(x => x).ToArray();
             if (!zhPlaceholders.SequenceEqual(enPlaceholders))
                 throw new Exception("Format placeholder mismatch between zh and en for key: " + key);
         }
@@ -157,6 +197,22 @@ internal static class Program
         {
             var legacyParsed = (Configuration)serializer.Deserialize(reader);
             Check(legacyParsed.UiLanguage == "auto", "Configuration XML without UiLanguage deserializes with default auto");
+            Check(legacyParsed.SpellbookCopyFast && legacyParsed.Diagnostics, "old settings preserve spellbook and diagnostic defaults");
+            Check(!legacyParsed.FastProgressionPanel && !legacyParsed.DiagnosticsLightweight,
+                "legacy settings do not opt into experimental refresh or light diagnostics");
         }
+        foreach (bool logging in new[] { false, true })
+        {
+            string xml = $"<Configuration><Diagnostics>{logging.ToString().ToLowerInvariant()}</Diagnostics>" +
+                $"<SpellbookCopyFast>{(!logging).ToString().ToLowerInvariant()}</SpellbookCopyFast></Configuration>";
+            using (var reader = new StringReader(xml))
+            {
+                var cfg = (Configuration)serializer.Deserialize(reader);
+                Check(cfg.Diagnostics == logging && cfg.SpellbookCopyFast != logging, "legacy diagnostic and spellbook settings remain independent");
+            }
+        }
+        Check(L10n.Format("frames.stats", true, 1, 20.34, 60.0, 16.0, 17.0, 18.0, 108.0, 2, 1).Contains("60.0 FPS") &&
+              L10n.Format("frames.stats", false, 2, 1.5, 55.3, 16.1, 17.2, 18.5, 120.0, 1, 1).Contains("18.5 ms"),
+            "both live frame readouts format the same numeric counters");
     }
 }

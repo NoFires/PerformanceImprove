@@ -11,8 +11,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import statistics
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import datetime
 from pathlib import Path
 
@@ -26,7 +27,11 @@ def read_records(path: Path):
             if not line:
                 continue
             try:
-                records.append(json.loads(line))
+                record = json.loads(line)
+                if isinstance(record, dict) and isinstance(record.get("k"), str):
+                    records.append(record)
+                else:
+                    bad += 1
             except json.JSONDecodeError:
                 bad += 1
     return records, bad
@@ -36,12 +41,62 @@ def fmt_ms(value):
     return f"{value:,.1f}"
 
 
+def valid_frame(row):
+    counts = ("frames", "segment", "over50", "over100", "over250", "long_with_gc", "gc0_delta")
+    measurements = ("seconds", "p99_ms", "worst_ms", "ms_in_over50", "mono_heap_mb")
+    if any(type(row[k]) is not int or row[k] < 0 for k in counts if k in row):
+        return False
+    if any(type(row[k]) not in (int, float) or not 0 <= row[k] < math.inf for k in measurements if k in row):
+        return False
+    return row.get("frames", 0) > 0 and row.get("seconds", 0) > 0 and row.get("segment", 1) > 0
+
+
+def comparable_frame(row):
+    if not valid_frame(row) or not all(k in row for k in ("over50", "over100", "over250", "ms_in_over50")):
+        return False
+    # Tail counts overlap. LogSink rounds seconds to three decimals.
+    minimum = 50 * row["over50"] + 50 * row["over100"] + 150 * row["over250"]
+    return (row["over250"] <= row["over100"] <= row["over50"] <= row["frames"]
+            and minimum <= row["ms_in_over50"] <= row["seconds"] * 1000 + 0.501
+            and bool(row["over50"]) == bool(row["ms_in_over50"]))
+
+
+def slice_ms(value):
+    return f"{value / 1_000_000:.6f}".rstrip("0").rstrip(".") if type(value) is int and value >= 0 else "未知"
+
+
 def percentile(values, fraction):
     if not values:
         return 0.0
     ordered = sorted(values)
     index = min(len(ordered) - 1, max(0, int(round(fraction * (len(ordered) - 1)))))
     return ordered[index]
+
+
+def parse_bins(value, frames):
+    """Reject partial windows rather than biasing the pooled distribution."""
+    if not isinstance(value, str) or not value:
+        return None
+    bins = {}
+    try:
+        for pair in value.split(","):
+            ms, count = map(int, pair.split(":"))
+            if not 0 <= ms <= 1000 or count <= 0 or ms in bins:
+                return None
+            bins[ms] = count
+    except ValueError:
+        return None
+    return bins if sum(bins.values()) == frames else None
+
+
+def frame_percentile(entry, fraction):
+    if not entry["frames"] or entry["bins"] is None:
+        return None
+    rank = math.ceil(entry["frames"] * fraction)
+    for ms, count in sorted(entry["bins"].items()):
+        rank -= count
+        if rank <= 0:
+            return min(entry["worst_ms"], ms + 0.5) if ms < 1000 else entry["worst_ms"]
 
 
 def aggregate_frames_by_bucket(frames_records):
@@ -53,7 +108,8 @@ def aggregate_frames_by_bucket(frames_records):
             {
                 "frames": 0,
                 "seconds": 0.0,
-                "p99_weighted": 0.0,
+                "bins": Counter(),
+                "max_window_p99": 0.0,
                 "worst_ms": 0.0,
                 "over50": 0,
                 "over100": 0,
@@ -67,7 +123,13 @@ def aggregate_frames_by_bucket(frames_records):
         fr = int(row.get("frames") or 0)
         entry["frames"] += fr
         entry["seconds"] += float(row.get("seconds") or 0.0)
-        entry["p99_weighted"] += float(row.get("p99_ms") or 0.0) * fr
+        if entry["bins"] is not None:
+            bins = parse_bins(row.get("bins_ms"), fr)
+            if bins is None:
+                entry["bins"] = None
+            else:
+                entry["bins"].update(bins)
+        entry["max_window_p99"] = max(entry["max_window_p99"], float(row.get("p99_ms") or 0.0))
         entry["worst_ms"] = max(entry["worst_ms"], float(row.get("worst_ms") or 0.0))
         entry["over50"] += int(row.get("over50") or 0)
         entry["over100"] += int(row.get("over100") or 0)
@@ -86,7 +148,10 @@ def aggregate_frames_by_bucket(frames_records):
             "frames": fr,
             "seconds": secs,
             "avg_ms": (secs * 1000.0 / fr) if fr > 0 else 0.0,
-            "p99_ms": (entry["p99_weighted"] / fr) if fr > 0 else 0.0,
+            "p50_ms": frame_percentile(entry, 0.50),
+            "p95_ms": frame_percentile(entry, 0.95),
+            "p99_ms": frame_percentile(entry, 0.99),
+            "max_window_p99": entry["max_window_p99"],
             "worst_ms": entry["worst_ms"],
             "over50": entry["over50"],
             "over100": entry["over100"],
@@ -104,9 +169,44 @@ def aggregate_frames_by_bucket(frames_records):
     return summary
 
 
+def frame_table(frames):
+    out = [
+        "| 分段 | 秒 | 帧数 | 均帧 ms | P50 / P95 / P99 ms | 最慢 ms | ≥50ms/min | ≥100ms/min | ≥250ms/min | ≥50ms耗时 ms/min | 长帧与GC重合 | GC0/min | Mono堆峰值 MB |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+    ]
+    groups = {"全程": frames}
+    segments = defaultdict(list)
+    for row in frames:
+        segments[row.get("segment", 1)].append(row)
+    if len(segments) > 1 or 1 not in segments:
+        groups.update({f"第 {key} 段": rows for key, rows in segments.items()})
+    for name, rows in groups.items():
+        summary = aggregate_frames_by_bucket(rows)
+        for bucket, s in sorted(summary.items()):
+            percentiles = (f"{s['p50_ms']:.1f} / {s['p95_ms']:.1f} / {s['p99_ms']:.1f}"
+                           if s["p99_ms"] is not None else f"窗 P99 最大 {s['max_window_p99']:.1f}")
+            out.append(
+                f"| {name} {bucket} | {s['seconds']:.1f} | {s['frames']} | {s['avg_ms']:.2f} | {percentiles} | {s['worst_ms']:.1f} | "
+                f"{s['over50_per_min']:.2f} | {s['over100_per_min']:.2f} | {s['over250_per_min']:.2f} | "
+                f"{s['ms_in_over50_per_min']:.1f} | {s['long_with_gc']} | {s['gc0_per_min']:.2f} | {s['mono_heap_peak_mb']:.1f} |"
+            )
+    out.extend(["", "分位数按 1 ms 直方图合并估算，≥1000 ms 的区间使用最慢帧。旧日志或缺失直方图的分段只显示窗口 P99 最大值。", ""])
+    return out
+
+
 def summarize(path: Path, records, bad_lines) -> list[str]:
     out = []
     sessions = [r for r in records if r.get("k") == "session"]
+    if len(sessions) > 1:
+        out.append(f"## {path.name} 包含 {len(sessions)} 个会话，以下分开统计")
+        if bad_lines:
+            out.append(f"- 另有 {bad_lines} 行无法解析。")
+        starts = [i for i, r in enumerate(records) if r.get("k") == "session"]
+        if starts[0]:
+            out.extend(summarize(Path("会话前的记录"), records[:starts[0]], 0))
+        for i, (start, end) in enumerate(zip(starts, starts[1:] + [len(records)]), 1):
+            out.extend(summarize(Path(f"会话 {i}"), records[start:end], 0))
+        return out
     copies = [r for r in records if r.get("k") == "copy"]
     timings = [r for r in records if r.get("k") == "timing"]
     loadings = [r for r in records if r.get("k") == "loading"]
@@ -120,14 +220,15 @@ def summarize(path: Path, records, bad_lines) -> list[str]:
     if not sessions:
         out.append("- 没有 `session` 记录：日志可能被截断，或仍是旧版 Mod 写的。")
     for session in sessions[:1]:
+        if session.get("lightweight") is True:
+            out.append("- 轻量诊断已开启，未采集逐方法、法术书和反射探针计时。")
         out.append(f"- 版本：PerformanceImprove {session.get('version')}；游戏 {session.get('game_version')}；Unity {session.get('unity_version')}")
         out.append(f"- 系统：{session.get('os')}；CPU {session.get('cpu_count')} 核；内存 {session.get('system_memory_mb')} MB")
         out.append(f"- Assembly-CSharp SHA256：`{session.get('assembly_sha256')}`")
         out.append(f"- 采样间隔：{session.get('sample_seconds')} s；跳过已学法术：{session.get('skip_known_readd')}")
         if "gc_incremental" in session:
-            slice_ms = (float(session.get("gc_slice_ns") or 0) / 1_000_000.0)
             out.append(
-                f"- 增量 GC：{session.get('gc_incremental')}（切片 {slice_ms:.1f} ms）；"
+                f"- 增量 GC：{session.get('gc_incremental')}（切片 {slice_ms(session.get('gc_slice_ns'))} ms）；"
                 f"boot.config：`{session.get('boot_config_state')}`；"
                 f"异常退出计数：{session.get('gc_guard_streak')}"
             )
@@ -142,19 +243,13 @@ def summarize(path: Path, records, bad_lines) -> list[str]:
     out.append("")
 
     if frames:
-        bucket_summary = aggregate_frames_by_bucket(frames)
         out.append("### 帧时间与卡顿（frames）")
         out.append("")
-        out.append("| 分段 | 秒 | 帧数 | 均帧 ms | P99 ms | 最慢 ms | >50ms/min | >100ms/min | >250ms/min | >50ms耗时 ms/min | GC相关卡顿 | GC0/min | Mono堆峰值 MB |")
-        out.append("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
-        for bucket_name in sorted(bucket_summary.keys(), key=lambda k: ({"ingame": 0, "loading": 1, "menu": 2}.get(k, 9), k)):
-            s = bucket_summary[bucket_name]
-            out.append(
-                f"| {bucket_name} | {s['seconds']:.1f} | {s['frames']} | {s['avg_ms']:.2f} | {s['p99_ms']:.1f} | {s['worst_ms']:.1f} | "
-                f"{s['over50_per_min']:.2f} | {s['over100_per_min']:.2f} | {s['over250_per_min']:.2f} | "
-                f"{s['ms_in_over50_per_min']:.1f} | {s['long_with_gc']} | {s['gc0_per_min']:.2f} | {s['mono_heap_peak_mb']:.1f} |"
-            )
-        out.append("")
+        usable = [r for r in frames if valid_frame(r)]
+        if len(usable) < len(frames):
+            out.extend([f"- 已跳过 {len(frames) - len(usable)} 个帧数、时长或统计值无效的窗口。", ""])
+        if usable:
+            out.extend(frame_table(usable))
 
     if probe_bakes:
         out.append("### 反射探针烘焙（probe_bake）")
@@ -187,7 +282,8 @@ def summarize(path: Path, records, bad_lines) -> list[str]:
         out.append(f"- AddKnown 调用 {add_known} 次，其中已学过又被再加 {duplicates} 次"
                    f"（{share:.1f}%）；本次实验已跳过 {skipped} 次")
         out.append(f"- AddKnown 累计 {fmt_ms(add_known_ms)} ms；AddBaseLevel 段累计 {fmt_ms(learn_ms)} ms")
-        out.append(f"- 若跳过重复再添加，本次可省约 {fmt_ms(saving)} ms（按每次复制的重复比例估算，不是实测收益）")
+        if not skipped:
+            out.append(f"- 重复添加涉及约 {fmt_ms(saving)} ms（按每次复制的重复比例估算，不代表实测收益）")
         areas = defaultdict(int)
         for copy in copies:
             areas[str(copy.get("area"))] += 1
@@ -262,36 +358,76 @@ def summarize(path: Path, records, bad_lines) -> list[str]:
     return out
 
 
-def build_ab_comparison(parsed_logs) -> list[str]:
+def build_ab_comparison(parsed_logs, incomplete=False) -> list[str]:
     runs = []
+    issues = []
+    if incomplete:
+        issues.append("存在缺失文件或无法解析的记录")
+    profile = {}
+    slices = {}
     for path, records in parsed_logs:
         sessions = [r for r in records if r.get("k") == "session"]
-        frames = [r for r in records if r.get("k") == "frames"]
-        if not sessions or not frames or "gc_incremental" not in sessions[0]:
+        if len(sessions) != 1 or records[0] is not sessions[0]:
+            issues.append(f"{path.name} 需要以唯一的 session 记录开头，实际有 {len(sessions)} 条")
             continue
-        inc = bool(sessions[0].get("gc_incremental"))
-        slice_ms = float(sessions[0].get("gc_slice_ns") or 0) / 1_000_000.0
-        ingame = aggregate_frames_by_bucket(frames).get("ingame")
-        if not ingame or ingame["seconds"] <= 0:
+        session = sessions[0]
+        for key in ("version", "game_version", "unity_version", "assembly_sha256", "mods",
+                    "lightweight", "sample_seconds", "skip_known_readd"):
+            value = session.get(key)
+            if key in ("lightweight", "skip_known_readd"):
+                valid = type(value) is bool
+            elif key == "sample_seconds":
+                valid = type(value) in (int, float) and 0 < value < math.inf
+            else:
+                valid = isinstance(value, str) and value.strip().lower() not in ("", "unknown", "unavailable")
+            if not valid:
+                issues.append(f"{path.name} 未提供有效的 `{key}`")
+                continue
+            if key == "mods":
+                value = sorted(m for m in map(str.strip, value.split(";")) if m and not m.endswith("(off)"))
+            elif key == "assembly_sha256":
+                value = value.lower()
+            if profile.setdefault(key, value) != value:
+                issues.append(f"{path.name} 的 `{key}` 与其他会话不一致")
+
+        inc, ns = session.get("gc_incremental"), session.get("gc_slice_ns")
+        if type(inc) is not bool or type(ns) is not int or ns < 0 or (inc and ns == 0):
+            issues.append(f"{path.name} 的 GC 状态或切片无效")
             continue
-        runs.append({"name": path.name, "incremental": inc, "slice_ms": slice_ms, **ingame})
+        if slices.setdefault(inc, ns) != ns:
+            issues.append(f"{path.name} 与同组日志的 GC 切片不同")
+        if any(r.get("k") == "segment" and r.get("skip_known_readd") != session.get("skip_known_readd") for r in records):
+            issues.append(f"{path.name} 的分段与会话跳过已学法术设置不一致")
+
+        frames = [r for r in records if r.get("k") == "frames" and r.get("bucket") == "ingame"]
+        if not frames or not all(comparable_frame(r) for r in frames):
+            issues.append(f"{path.name} 缺少有效 ingame 帧样本或长帧统计")
+            continue
+        if any(r.get("gc_incremental") is not inc or r.get("gc_slice_ns") != ns for r in frames):
+            issues.append(f"{path.name} 的 ingame 窗口与会话 GC 状态或切片不一致")
+            continue
+        ingame = aggregate_frames_by_bucket(frames)["ingame"]
+        runs.append({"name": path.name, "incremental": inc, "slice_ms": slice_ms(ns), **ingame})
 
     off_runs = [r for r in runs if not r["incremental"]]
     on_runs = [r for r in runs if r["incremental"]]
     if not off_runs or not on_runs:
-        return []
+        issues.append("需要至少一轮开启和一轮关闭增量 GC 的有效样本")
 
-    out = ["## 增量 GC A/B 对照（ingame 分段）", ""]
-    out.append("| 日志 | 增量 GC | 切片 ms | 秒 | 帧数 | 均帧 ms | >250ms/min | >100ms/min | >50ms耗时 ms/min | 最慢 ms | GC相关卡顿 | GC0/min |")
-    out.append("|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
+    out = ["## 增量 GC A/B 对照", "", "每个日志为一轮，合并该轮所有 ingame 分段，排除加载和菜单。", ""]
+    if runs:
+        out.append("| 日志 | 增量 GC | 切片 ms | 秒 | 帧数 | 均帧 ms | ≥250ms/min | ≥100ms/min | ≥50ms耗时 ms/min | 最慢 ms | 长帧与GC重合 | GC0/min |")
+        out.append("|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
     for r in runs:
         out.append(
-            f"| {r['name']} | {'ON' if r['incremental'] else 'OFF'} | {r['slice_ms']:.1f} | "
+            f"| {r['name']} | {'ON' if r['incremental'] else 'OFF'} | {r['slice_ms']} | "
             f"{r['seconds']:.1f} | {r['frames']} | {r['avg_ms']:.2f} | {r['over250_per_min']:.2f} | "
             f"{r['over100_per_min']:.2f} | {r['ms_in_over50_per_min']:.1f} | {r['worst_ms']:.1f} | "
             f"{r['long_with_gc']} | {r['gc0_per_min']:.2f} |"
         )
     out.append("")
+    if issues:
+        return out + ["**不作判定。** 请核对以下条件。", ""] + [f"- {issue}" for issue in issues] + [""]
 
     off_o250 = statistics.fmean(r["over250_per_min"] for r in off_runs)
     off_ms50 = statistics.fmean(r["ms_in_over50_per_min"] for r in off_runs)
@@ -307,12 +443,12 @@ def build_ab_comparison(parsed_logs) -> list[str]:
     on_avg = statistics.fmean(r["avg_ms"] for r in on_runs)
     avg_pct = ((on_avg - off_avg) / off_avg * 100.0) if off_avg > 0 else 0.0
 
-    out.append(f"- 关（{len(off_runs)} 轮均值）：`>250ms/min` = {off_o250:.2f}，`>50ms耗时/min` = {off_ms50:.1f} ms，`avg_ms` = {off_avg:.2f} ms")
-    out.append(f"- 开（{len(on_runs)} 轮均值）：`>250ms/min` = {on_o250:.2f}，`>50ms耗时/min` = {on_ms50:.1f} ms，`avg_ms` = {on_avg:.2f} ms（{avg_pct:+.2f}%）")
-    out.append(f"- 判定项 1（两轮开 `over250/min` <= 关均值）：{'PASS' if on_o250_ok else 'FAIL'}")
-    out.append(f"- 判定项 2（两轮开 `ms_in_over50/min` <= 关均值）：{'PASS' if on_ms50_ok else 'FAIL'}")
-    out.append(f"- 判定项 3（两轮开 `avg_ms` 增幅 <= +3%）：{'PASS' if on_avg_ok else 'FAIL'}")
-    out.append("- 判定项 4：请另行核对外部 `sample_runtime_process.py` 采样的 private bytes 峰值增幅 <= +10%，且无闪退。")
+    out.append(f"- 关（{len(off_runs)} 轮均值） `≥250ms/min` = {off_o250:.2f}，`≥50ms耗时/min` = {off_ms50:.1f} ms，`avg_ms` = {off_avg:.2f} ms")
+    out.append(f"- 开（{len(on_runs)} 轮均值） `≥250ms/min` = {on_o250:.2f}，`≥50ms耗时/min` = {on_ms50:.1f} ms，`avg_ms` = {on_avg:.2f} ms（{avg_pct:+.2f}%）")
+    out.append(f"- 每轮开启时 ≥250ms 帧数/min ≤ 关闭组均值 {'PASS' if on_o250_ok else 'FAIL'}")
+    out.append(f"- 每轮开启时 ≥50ms 帧耗时/min ≤ 关闭组均值 {'PASS' if on_ms50_ok else 'FAIL'}")
+    out.append(f"- 每轮开启时均帧耗时较关闭组均值增幅 ≤ 3% {'PASS' if on_avg_ok else 'FAIL'}")
+    out.append("- 请另行核对外部 `sample_runtime_process.py` 采样的 private bytes 峰值增幅 ≤ 10%，且无闪退。")
     out.append("")
     return out
 
@@ -345,17 +481,62 @@ def run_selftest() -> int:
     assert bucket["over250_per_min"] == 2.0
     assert bucket["ms_in_over50_per_min"] == 900.0
     assert abs(bucket["avg_ms"] - (60000.0 / 3600.0)) < 1e-6
+    slow = {"bucket": "ingame", "frames": 10, "p99_ms": 200.5, "worst_ms": 201, "bins_ms": "200:10"}
+    fast = {"bucket": "ingame", "frames": 990, "p99_ms": 10.5, "worst_ms": 11, "bins_ms": "10:990"}
+    merged = aggregate_frames_by_bucket([fast, slow])["ingame"]
+    assert merged["p99_ms"] == 10.5, "a weighted mean of window P99 values is not a session percentile"
+    assert merged["p50_ms"] == merged["p95_ms"] == 10.5
+    table = "\n".join(frame_table([dict(fast, segment=1), dict(slow, segment=2)]))
+    assert "全程 ingame" in table and "第 2 段 ingame" in table and "200.5 / 200.5 / 200.5" in table
+    for invalid in ("", "10:11", "10:-1", "abc", "1001:10", "10:0,0:10", None):
+        mixed = aggregate_frames_by_bucket([fast, dict(slow, bins_ms=invalid)])["ingame"]
+        assert mixed["p99_ms"] is None, "missing or malformed histograms cannot yield a merged percentile"
 
     off_report = "\n".join(summarize(Path("off.jsonl"), off_recs, 0))
     assert "帧时间与卡顿（frames）" in off_report
+    assert "窗 P99 最大 40.5" in off_report
     assert "反射探针烘焙（probe_bake）" in off_report
     assert "DrezenCapital_Outdoor_Light" in off_report
 
-    ab = "\n".join(build_ab_comparison([(Path("off.jsonl"), off_recs), (Path("on.jsonl"), on_recs)]))
-    assert "增量 GC A/B 对照" in ab
-    assert "判定项 1（两轮开 `over250/min` <= 关均值）：PASS" in ab
-    assert "判定项 2（两轮开 `ms_in_over50/min` <= 关均值）：PASS" in ab
-    assert "判定项 3（两轮开 `avg_ms` 增幅 <= +3%）：PASS" in ab
+    def compare(*logs):
+        return "\n".join(build_ab_comparison([(Path(f"{i}.jsonl"), rows) for i, rows in enumerate(logs)]))
+
+    def rejected(*logs):
+        report = compare(*logs)
+        assert "不作判定" in report and "PASS" not in report and "FAIL" not in report, report
+
+    # Older sessions have no diagnostic mode marker. Keep measurements visible.
+    rejected(off_recs, on_recs)
+    assert "3550" in compare(off_recs, on_recs)
+    off_recs[0].update(lightweight=False, mods="PerformanceImprove@0.6.0; FontMod@1; Other@1(off)")
+    on_recs[0].update(lightweight=False, mods="FontMod@1; PerformanceImprove@0.6.0")
+    ab = compare(off_recs, on_recs)
+    assert ab.count("PASS") == 3 and "≥250ms/min" in ab and "≥50ms耗时" in ab and "两轮" not in ab
+    for key, value in (("version", "0.7.0"), ("game_version", "other"), ("unity_version", "other"),
+                       ("assembly_sha256", "different"), ("mods", "FontMod@2; PerformanceImprove@0.6.0"),
+                       ("lightweight", True), ("skip_known_readd", True), ("sample_seconds", 60),
+                       ("gc_incremental", "false"), ("gc_slice_ns", None)):
+        rejected(off_recs, [dict(on_recs[0], **{key: value}), on_recs[1]])
+    for row in (dict(on_recs[1], frames=0), dict(on_recs[1], seconds=0), dict(on_recs[1], seconds=float("nan")),
+                dict(on_recs[1], gc_slice_ns=4000000), dict(on_recs[1], gc_incremental=False),
+                dict(on_recs[1], over250=None), dict(on_recs[1], ms_in_over50=-1), dict(on_recs[1], over250=1)):
+        rejected(off_recs, on_recs + [row])
+    rejected(off_recs, on_recs, [dict(r, gc_slice_ns=4000000) for r in on_recs])
+    rejected(off_recs, on_recs, [dict(r, gc_slice_ns=500000) for r in off_recs[:2]])
+    rejected(off_recs, on_recs, off_recs + on_recs)
+    split = "\n".join(summarize(Path("combined.jsonl"), off_recs + on_recs, 0))
+    assert split.count("全程 ingame") == 2 and "7150" not in split
+    rejected(off_recs, on_recs, [on_recs[0]])
+    rejected(off_recs, on_recs, [on_recs[1]])
+    rejected(off_recs, [on_recs[1], on_recs[0]])
+    rejected(off_recs, on_recs + [{"k": "segment", "segment": 2, "skip_known_readd": True}])
+    rejected(off_recs, off_recs)
+    slower = [on_recs[0], dict(on_recs[1], frames=3100)]
+    assert compare(off_recs, on_recs, slower).count("FAIL") == 1
+    segmented = on_recs + [dict(on_recs[1], segment=2), dict(on_recs[1], bucket="loading")]
+    ab = compare(off_recs, segmented)
+    assert ab.count("PASS") == 3 and "120.0 | 7100" in ab and "第 2 段 ingame" in "\n".join(frame_table(segmented[1:]))
+    assert "PASS" not in "\n".join(build_ab_comparison([(Path("a"), off_recs), (Path("b"), on_recs)], incomplete=True))
     print("analyze_performance_log.py selftest PASSED")
     return 0
 
@@ -374,16 +555,19 @@ def main() -> int:
 
     report = ["# PerformanceImprove 诊断报告", "", f"生成时间：{datetime.now().isoformat(timespec='seconds')}", ""]
     parsed_logs = []
+    incomplete = False
     for name in args.logs:
         path = Path(name)
         if not path.is_file():
+            incomplete = True
             report.append(f"## {path.name}\n\n- 文件不存在\n")
             continue
         records, bad = read_records(path)
+        incomplete |= bad > 0
         parsed_logs.append((path, records))
         report.extend(summarize(path, records, bad))
-    if len(parsed_logs) >= 2:
-        report.extend(build_ab_comparison(parsed_logs))
+    if len(args.logs) >= 2:
+        report.extend(build_ab_comparison(parsed_logs, incomplete))
     text = "\n".join(report)
     if args.out:
         Path(args.out).write_text(text, encoding="utf-8")

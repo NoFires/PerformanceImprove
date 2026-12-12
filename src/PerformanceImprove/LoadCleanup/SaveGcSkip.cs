@@ -10,9 +10,8 @@ namespace PerformanceImprove.LoadCleanup
 {
     /// <summary>
     /// Skips the blocking synchronous <see cref="GC.Collect()"/> call inside
-    /// <c>SaveManager.&lt;SaveRoutine&gt;d__*</c> during manual/auto saves by tracking
-    /// <c>LoadingProcess.TickLoading</c> on the main thread, so background save
-    /// preparation does not stall the frame.
+    /// <c>SaveManager.&lt;SaveRoutine&gt;d__*</c> only at the verified yield immediately
+    /// before collection. Patching MoveNext directly fails on its Unity internal calls.
     /// </summary>
     internal static class SaveGcSkip
     {
@@ -22,12 +21,14 @@ namespace PerformanceImprove.LoadCleanup
         private static UnityModManager.ModEntry entry;
         private static bool installed;
         private static Type saveRoutineIteratorType;
-        private static FieldInfo loadingCurrentField;
+        // In 2.7.0x, resuming from state 6 sets state -1 and immediately calls GC.Collect().
+        private const int CollectResumeState = 6;
+        private static FieldInfo saveState;
         private static bool tickPatched;
         private static bool gcPatched;
 
         [ThreadStatic]
-        private static object activeLoadingProcess;
+        private static IEnumerator activeRoutine;
 
         internal static bool Enabled = false;
         internal static bool RuntimeOn = true;
@@ -51,13 +52,18 @@ namespace PerformanceImprove.LoadCleanup
 
             try
             {
+                if (!WrathLifecycleFix.GameCompatibility.Matches(typeof(SaveManager).Assembly.Location))
+                    throw new InvalidOperationException("Unsupported Assembly-CSharp version for save GC skip.");
                 saveRoutineIteratorType = FindSaveRoutineIteratorType()
                     ?? throw new MissingMemberException(typeof(SaveManager).FullName, "<SaveRoutine>d__*");
+                saveState = AccessTools.Field(saveRoutineIteratorType, "<>1__state");
+                if (saveState?.FieldType != typeof(int))
+                    throw new MissingFieldException(saveRoutineIteratorType.FullName, "<>1__state");
 
                 Type loadingType = AccessTools.TypeByName("Kingmaker.EntitySystem.Persistence.LoadingProcess")
                     ?? throw new TypeLoadException("Kingmaker.EntitySystem.Persistence.LoadingProcess");
-                loadingCurrentField = AccessTools.Field(loadingType, "m_CurrentLoadingProcess")
-                    ?? throw new MissingFieldException(loadingType.FullName, "m_CurrentLoadingProcess");
+                if (AccessTools.Field(loadingType, "m_CurrentLoadingProcess")?.FieldType != typeof(IEnumerator))
+                    throw new MissingFieldException(loadingType.FullName, "m_CurrentLoadingProcess");
                 MethodInfo tick = AccessTools.Method(loadingType, "TickLoading", Type.EmptyTypes)
                     ?? throw new MissingMethodException(loadingType.FullName + ".TickLoading()");
                 MethodInfo gcCollect = AccessTools.Method(typeof(GC), nameof(GC.Collect), Type.EmptyTypes)
@@ -68,7 +74,7 @@ namespace PerformanceImprove.LoadCleanup
                 harmony = new Harmony(Owner);
                 harmony.Patch(
                     tick,
-                    prefix: new HarmonyMethod(typeof(SaveGcSkip), nameof(TickPrefix)) { priority = Priority.First },
+                    prefix: new HarmonyMethod(typeof(SaveGcSkip), nameof(TickPrefix)) { priority = Priority.Last },
                     finalizer: new HarmonyMethod(typeof(SaveGcSkip), nameof(TickFinalizer)) { priority = Priority.Last });
                 tickPatched = true;
 
@@ -103,16 +109,16 @@ namespace PerformanceImprove.LoadCleanup
             return null;
         }
 
-        private static void TickPrefix(object __instance, out object __state)
+        private static void TickPrefix(IEnumerator ___m_CurrentLoadingProcess, out IEnumerator __state)
         {
-            __state = activeLoadingProcess;
-            if (!Enabled || !RuntimeOn || __instance == null || loadingCurrentField == null) return;
+            __state = activeRoutine;
+            activeRoutine = null;
+            if (!ShouldSkipSaveGc(Enabled, RuntimeOn, IsSaveRoutineProcess(___m_CurrentLoadingProcess?.GetType()))) return;
 
             try
             {
-                object current = loadingCurrentField.GetValue(__instance);
-                if (current != null && IsSaveRoutineProcess(current.GetType()))
-                    activeLoadingProcess = __instance;
+                if ((int)saveState.GetValue(___m_CurrentLoadingProcess) == CollectResumeState)
+                    activeRoutine = ___m_CurrentLoadingProcess;
             }
             catch (Exception ex)
             {
@@ -120,35 +126,29 @@ namespace PerformanceImprove.LoadCleanup
             }
         }
 
-        private static void TickFinalizer(object __state)
+        private static void TickFinalizer(IEnumerator __state)
         {
-            activeLoadingProcess = __state;
-        }
-
-        private static bool IsCurrentProcessSaveRoutine(object lp)
-        {
-            if (lp == null || loadingCurrentField == null) return false;
-            try
-            {
-                object current = loadingCurrentField.GetValue(lp);
-                return current != null && IsSaveRoutineProcess(current.GetType());
-            }
-            catch (Exception ex)
-            {
-                LastError = ex;
-                return false;
-            }
+            activeRoutine = __state;
         }
 
         private static bool GcCollectPrefix()
         {
-            object lp = activeLoadingProcess;
-            if (lp == null) return true;
-            if (!ShouldSkipSaveGc(Enabled, RuntimeOn, IsCurrentProcessSaveRoutine(lp)))
+            if (activeRoutine == null) return true;
+            try
+            {
+                if ((int)saveState.GetValue(activeRoutine) != -1) return true;
+                activeRoutine = null;
+                if (!Enabled || !RuntimeOn) return true;
+                Main.SafeReadMemoryMb(out long reservedMb, out long monoMb);
+                if (!Main.HasMemoryHeadroom(reservedMb, monoMb)) return true;
+                Interlocked.Increment(ref SkippedSaveGcs);
+                return false;
+            }
+            catch (Exception ex)
+            {
+                LastError = ex;
                 return true;
-
-            Interlocked.Increment(ref SkippedSaveGcs);
-            return false;
+            }
         }
 
         internal static bool Configure(bool value)
@@ -168,9 +168,9 @@ namespace PerformanceImprove.LoadCleanup
             installed = false;
             tickPatched = false;
             gcPatched = false;
-            activeLoadingProcess = null;
+            activeRoutine = null;
             saveRoutineIteratorType = null;
-            loadingCurrentField = null;
+            saveState = null;
             try { harmony?.UnpatchAll(Owner); } catch { }
             harmony = null;
         }

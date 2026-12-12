@@ -52,8 +52,8 @@ namespace PerformanceImprove.GcTuning
         internal const string ForeignBackupSuffix = ".WotRIncrementalGC.original";
 
         internal static readonly Regex KeyRegex = new Regex(
-            @"^[ \t]*gc-max-time-slice[ \t]*=[^\r\n]*",
-            RegexOptions.IgnoreCase | RegexOptions.Multiline);
+            @"(?:^|(?<=\r))[ \t]*gc-max-time-slice[ \t]*=[^\r\n]*",
+            RegexOptions.IgnoreCase | RegexOptions.Multiline | RegexOptions.CultureInvariant);
 
         internal static int ClampSliceMs(int ms)
         {
@@ -100,7 +100,7 @@ namespace PerformanceImprove.GcTuning
         {
             bool hasBom;
             string text = DecodeUtf8(bytes, out hasBom);
-            string newLine = text.Contains("\r\n") ? "\r\n" : "\n";
+            string newLine = text.Contains("\r\n") ? "\r\n" : text.Contains("\r") ? "\r" : "\n";
             string sha = Sha256Hex(bytes);
             MatchCollection matches = KeyRegex.Matches(text);
 
@@ -194,7 +194,7 @@ namespace PerformanceImprove.GcTuning
             string line = FormatLine(clamped);
             Match match = matches[0];
             string updatedText = text.Substring(0, match.Index) + line + text.Substring(match.Index + match.Length);
-            byte[] updatedBytes = EncodeUtf8(updatedText, existing.HasUtf8Bom);
+            byte[] updatedBytes = EncodeUtf8(updatedText, hasBom);
 
             updatedRecord = new OwnershipRecord
             {
@@ -202,8 +202,8 @@ namespace PerformanceImprove.GcTuning
                 SliceMs = clamped,
                 BeforeSha256 = existing.BeforeSha256,
                 AfterSha256 = Sha256Hex(updatedBytes),
-                HasUtf8Bom = existing.HasUtf8Bom,
-                NewLine = string.IsNullOrEmpty(existing.NewLine) ? state.NewLine : existing.NewLine,
+                HasUtf8Bom = hasBom,
+                NewLine = state.NewLine,
                 UpdatedUtc = DateTime.UtcNow.ToString("O")
             };
             return updatedBytes;
@@ -249,6 +249,8 @@ namespace PerformanceImprove.GcTuning
                 byte[] current = File.ReadAllBytes(path);
                 if (!current.SequenceEqual(expectedOriginal ?? Array.Empty<byte>()))
                     throw new IOException("boot.config changed concurrently before replacement.");
+                if (File.Exists(path + ForeignBackupSuffix))
+                    throw new IOException("Another incremental GC manager owns boot.config.");
                 File.Replace(tempPath, path, null);
             }
             finally
@@ -257,6 +259,18 @@ namespace PerformanceImprove.GcTuning
                 {
                     try { File.Delete(tempPath); } catch { }
                 }
+            }
+        }
+
+        internal static void WriteOwned(string path, byte[] original, byte[] updated, OwnershipRecord record)
+        {
+            WriteAtomic(path, original, updated);
+            try { SaveOwnership(path, record); }
+            catch
+            {
+                // Revert only our own bytes. Never roll back a concurrent edit.
+                WriteAtomic(path, updated, original);
+                throw;
             }
         }
 
@@ -270,7 +284,13 @@ namespace PerformanceImprove.GcTuning
             try
             {
                 string json = File.ReadAllText(metaPath, Encoding.UTF8);
-                return JsonConvert.DeserializeObject<OwnershipRecord>(json);
+                var record = JsonConvert.DeserializeObject<OwnershipRecord>(json);
+                if (record == null || record.SliceMs != ClampSliceMs(record.SliceMs) ||
+                    record.Line != FormatLine(record.SliceMs) ||
+                    !Regex.IsMatch(record.BeforeSha256 ?? "", @"\A[0-9a-fA-F]{64}\z") ||
+                    !Regex.IsMatch(record.AfterSha256 ?? "", @"\A[0-9a-fA-F]{64}\z"))
+                    return null;
+                return record;
             }
             catch
             {

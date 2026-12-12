@@ -36,6 +36,54 @@ internal static class Program
         Console.WriteLine("PASS " + name);
     }
 
+    private sealed class CountingUnitEvaluator : Kingmaker.ElementsSystem.UnitEvaluator
+    {
+        internal int Reads;
+        internal UnitEntityData Target;
+        protected override UnitEntityData GetValueInternal() { Reads++; return Target; }
+        public override string GetCaption() => "level query";
+    }
+
+    private static int levelMaterializations;
+    private static void CountMaterialization() => levelMaterializations++;
+
+    private static void VerifyLevelQueries(System.Reflection.MethodInfo condition, System.Reflection.MethodInfo evaluator)
+    {
+        var harness = new HarmonyLib.Harmony("checks.levelquery");
+        var count = HarmonyLib.AccessTools.Field(typeof(LazyPlaceholderLevelUp), "activeDeferredCount");
+        object saved = count.GetValue(null);
+        try
+        {
+            harness.Patch(HarmonyLib.AccessTools.Method(typeof(LazyPlaceholderLevelUp), "Materialize"),
+                prefix: new HarmonyLib.HarmonyMethod(typeof(Program), nameof(CountMaterialization)));
+            count.SetValue(null, 1);
+            levelMaterializations = 0;
+            T Empty<T>() => (T)System.Runtime.Serialization.FormatterServices.GetUninitializedObject(typeof(T));
+            var unit = Empty<UnitEntityData>();
+            unit.AllowEvaluatorsForSaveOptimization = true;
+            unit.Descriptor = Empty<Kingmaker.UnitLogic.UnitDescriptor>();
+            HarmonyLib.AccessTools.Field(unit.Descriptor.GetType(), "Progression").SetValue(unit.Descriptor,
+                new Kingmaker.UnitLogic.UnitProgressionData());
+            var query = new CountingUnitEvaluator { Target = unit };
+            bool result = (bool)condition.Invoke(new IsUnitLevelLessThan { Unit = query, Level = 1 }, null);
+            int conditionReads = query.Reads;
+            query.Reads = 0;
+            var level = new UnitCharacterLevel { Unit = query };
+            int value = (int)evaluator.Invoke(level, null);
+            Check(result && value == 0 && conditionReads == 1 && query.Reads == 2 && levelMaterializations == 2,
+                $"level guards reuse the native target (condition reads {conditionReads}, level reads {query.Reads}, guards {levelMaterializations})");
+            query.Target = null;
+            query.Reads = 0;
+            Check((int)evaluator.Invoke(level, null) == 0 && query.Reads == 1 && levelMaterializations == 2,
+                "a missing level target retains the native short circuit");
+        }
+        finally
+        {
+            count.SetValue(null, saved);
+            harness.UnpatchAll(harness.Id);
+        }
+    }
+
     private static Configuration CreateAllLoadFlagsOff() => new Configuration
     {
         SkipDuplicateLoadCleanup = false,
@@ -66,6 +114,12 @@ internal static class Program
                 @"D:\SteamLibrary\steamapps\common\Pathfinder Second Adventure\Wrath_Data\Managed";
             string gamePath = Path.Combine(managed, "Assembly-CSharp.dll");
             Check(File.Exists(gamePath), "Assembly-CSharp.dll is available for metadata checks");
+            LoadGuardChecks.VerifyCleanup(Check);
+            LoadGuardChecks.VerifySaveHook(Check);
+            PreviewChecks.Run(Check);
+            ProbeChecks.Run(Check);
+            CacheChecks.Run(Check);
+            PlaceholderChecks.Run(Check);
 
             using (var module = ModuleDefMD.Load(gamePath))
             {
@@ -295,6 +349,7 @@ internal static class Program
                 var atlasUpdate = HarmonyLib.AccessTools.Method(typeof(Kingmaker.Visual.CharacterSystem.CharacterAtlasService), "Update", Type.EmptyTypes);
                 var atlasInfo = HarmonyLib.Harmony.GetPatchInfo(atlasUpdate);
                 Check(atlasInfo != null && atlasInfo.Postfixes.Any(p => p.owner == TextureBurst.Owner), "CharacterAtlasService.Update is patched");
+                LoadGuardChecks.VerifyAtlas(Check);
             }
             finally { TextureBurst.Unload(); }
             Check(!TextureBurst.HasWindowPatch, "unload releases the loading-manager patch");
@@ -334,6 +389,7 @@ internal static class Program
             Check(cleanupInstalled, "load-cleanup patches install offline");
             try
             {
+                LoadGuardChecks.VerifyLoadPrefix(Check);
                 var cleanupType = typeof(Kingmaker.Game)
                     .GetNestedTypes(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic)
                     .FirstOrDefault(t => t.Name.StartsWith("<UnloadUnusedAssetsCoroutine>") && typeof(System.Collections.IEnumerator).IsAssignableFrom(t));
@@ -515,8 +571,14 @@ internal static class Program
                 true, true, false, true, false, false, false, false, false, false, false, false, true, false, false, true, true, false, false) == LazyPlaceholderLevelUp.DeferReason.None,
                 "vendor unit never deferred");
             Check(LazyPlaceholderLevelUp.ClassifyPlaceholderDefer(
-                true, true, false, true, false, false, false, false, false, false, false, false, false, false, false, false, false, true, false) == LazyPlaceholderLevelUp.DeferReason.Hidden,
-                "hidden placeholder (!isInGame) defers across all areas");
+                true, true, false, true, false, false, false, false, false, false, false, false, false, false, false, false, true, false, false) == LazyPlaceholderLevelUp.DeferReason.Hidden,
+                "hidden non-hostile placeholder defers outside combat across all areas");
+            Check(LazyPlaceholderLevelUp.ClassifyPlaceholderDefer(
+                true, true, false, true, false, false, false, false, false, false, false, false, false, false, false, false, true, true, false) == LazyPlaceholderLevelUp.DeferReason.None,
+                "hidden living spawns during an existing fight receive their levels immediately");
+            Check(LazyPlaceholderLevelUp.ClassifyPlaceholderDefer(
+                true, true, false, true, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false) == LazyPlaceholderLevelUp.DeferReason.None,
+                "hidden hostiles never inherit the peaceful civilian behavior");
             Check(LazyPlaceholderLevelUp.ClassifyPlaceholderDefer(
                 true, true, false, true, false, false, false, false, false, false, false, false, false, true, true, false, false, true, false) == LazyPlaceholderLevelUp.DeferReason.FinallyDead,
                 "dead placeholder (isFinallyDead) defers across all areas");
@@ -539,11 +601,11 @@ internal static class Program
                 true, true, false, true, false, false, false, false, false, false, false, false, false, true, false, true, true, false, true) == LazyPlaceholderLevelUp.DeferReason.None,
                 "living hub crowd placeholder with unsafe facts (e.g. Hurlun_DH) never deferred");
             Check(LazyPlaceholderLevelUp.ClassifyPlaceholderDefer(
-                true, true, false, true, false, false, false, false, false, false, false, false, false, true, true, false, false, false, true) == LazyPlaceholderLevelUp.DeferReason.FinallyDead,
-                "dead placeholder still defers even when blueprint carries unsafe live facts");
+                true, true, false, true, false, false, false, false, false, false, false, false, false, true, true, false, false, false, true) == LazyPlaceholderLevelUp.DeferReason.None,
+                "dangerous facts activate before SetupUnit restores the saved death state");
             Check(LazyPlaceholderLevelUp.ClassifyPlaceholderDefer(
-                true, true, false, true, false, false, false, false, false, false, false, false, false, false, true, false, false, false, true) == LazyPlaceholderLevelUp.DeferReason.FinallyDead,
-                "hidden dead placeholder classifies as FinallyDead regardless of unsafe facts");
+                true, true, false, true, false, false, false, false, false, false, false, false, false, false, true, false, false, false, true) == LazyPlaceholderLevelUp.DeferReason.None,
+                "hidden dead placeholders with dangerous facts also use native initialization");
 
             Check(LazyPlaceholderLevelUp.IsUnsafeDeferredComponent(new DeathOnLevelStacks()) &&
                   LazyPlaceholderLevelUp.IsUnsafeDeferredComponent(new BuffSaveOrDieEachRound()) &&
@@ -745,12 +807,14 @@ internal static class Program
                 var assignSourceMethod = HarmonyLib.AccessTools.DeclaredMethod(typeof(Rulebook), "AssignSource", new[] { typeof(RulebookEvent) });
                 var lvlLessMethod = HarmonyLib.AccessTools.DeclaredMethod(typeof(IsUnitLevelLessThan), "CheckCondition", Type.EmptyTypes);
                 var charLvlMethod = HarmonyLib.AccessTools.DeclaredMethod(typeof(UnitCharacterLevel), "GetValueInternal", Type.EmptyTypes);
+                VerifyLevelQueries(lvlLessMethod, charLvlMethod);
+                CombatChecks.Run(Check);
                 Check(HarmonyLib.Harmony.GetPatchInfo(deathStacksMethod)?.Prefixes.Any(p => p.owner == LazyPlaceholderLevelUp.Owner) == true &&
                       HarmonyLib.Harmony.GetPatchInfo(forceTickMethod)?.Prefixes.Any(p => p.owner == LazyPlaceholderLevelUp.Owner) == true &&
                       HarmonyLib.Harmony.GetPatchInfo(assignSourceMethod)?.Prefixes.Any(p => p.owner == LazyPlaceholderLevelUp.Owner) == true &&
-                      HarmonyLib.Harmony.GetPatchInfo(lvlLessMethod)?.Prefixes.Any(p => p.owner == LazyPlaceholderLevelUp.Owner) == true &&
-                      HarmonyLib.Harmony.GetPatchInfo(charLvlMethod)?.Prefixes.Any(p => p.owner == LazyPlaceholderLevelUp.Owner) == true,
-                    "all runtime hard-guard prefixes (including Rulebook.AssignSource) attach under LazyPlaceholderLevelUp.Owner");
+                      HarmonyLib.Harmony.GetPatchInfo(lvlLessMethod)?.Transpilers.Any(p => p.owner == LazyPlaceholderLevelUp.Owner) == true &&
+                      HarmonyLib.Harmony.GetPatchInfo(charLvlMethod)?.Transpilers.Any(p => p.owner == LazyPlaceholderLevelUp.Owner) == true,
+                    "life, rulebook and level query guards attach under LazyPlaceholderLevelUp.Owner");
 
                 var dealDmgMethod = HarmonyLib.AccessTools.DeclaredMethod(typeof(RuleDealDamage), "OnTrigger", new[] { typeof(RulebookEventContext) });
                 var drainEnergyMethod = HarmonyLib.AccessTools.DeclaredMethod(typeof(RuleDrainEnergy), "OnTrigger", new[] { typeof(RulebookEventContext) });

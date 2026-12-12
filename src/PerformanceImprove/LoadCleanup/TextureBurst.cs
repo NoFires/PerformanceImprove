@@ -34,15 +34,14 @@ namespace PerformanceImprove.LoadCleanup
         private static UnityModManager.ModEntry entry;
         private static bool installed;
         private static Type iteratorType;
-        private static FieldInfo loadingCurrent;
         private static bool windowOpen;
         private static long windowStart;
 
         internal static bool Enabled = false;
         internal static bool RuntimeOn = true;
         internal static int Burst = 4;
-        internal static bool Active;
-        internal static bool Reentering;
+        [ThreadStatic] internal static bool Active;
+        [ThreadStatic] internal static bool Reentering;
         internal static long Pumped;
         internal static long Windows;
         internal static Exception LastError;
@@ -70,8 +69,7 @@ namespace PerformanceImprove.LoadCleanup
                 Type loadingType = AccessTools.TypeByName("Kingmaker.EntitySystem.Persistence.LoadingProcess");
                 if (loadingType == null)
                     throw new TypeLoadException("Kingmaker.EntitySystem.Persistence.LoadingProcess");
-                loadingCurrent = AccessTools.Field(loadingType, "m_CurrentLoadingProcess");
-                if (loadingCurrent == null)
+                if (AccessTools.Field(loadingType, "m_CurrentLoadingProcess")?.FieldType != typeof(IEnumerator))
                     throw new MissingFieldException(loadingType.FullName, "m_CurrentLoadingProcess");
                 MethodInfo tick = AccessTools.Method(loadingType, "TickLoading", Type.EmptyTypes);
                 if (tick == null)
@@ -84,7 +82,6 @@ namespace PerformanceImprove.LoadCleanup
                 harmony = new Harmony(Owner);
                 harmony.Patch(tick,
                     prefix: new HarmonyMethod(typeof(TextureBurst), nameof(TickPrefix)),
-                    postfix: new HarmonyMethod(typeof(TextureBurst), nameof(TickPostfix)),
                     finalizer: new HarmonyMethod(typeof(TextureBurst), nameof(TickFinalizer)));
                 harmony.Patch(update, postfix: new HarmonyMethod(typeof(TextureBurst), nameof(UpdatePostfix)));
                 tickInfo = Harmony.GetPatchInfo(tick);
@@ -129,7 +126,7 @@ namespace PerformanceImprove.LoadCleanup
             => processType != null && iteratorType != null && processType == iteratorType;
 
         internal static bool IsWindowInstance(object process)
-            => process != null && iteratorType != null && iteratorType.IsInstanceOfType(process);
+            => IsWindowProcess(process?.GetType());
 
         internal static bool Configure(bool enabled, int burst)
         {
@@ -154,50 +151,28 @@ namespace PerformanceImprove.LoadCleanup
             installed = false;
         }
 
-        // Harmony on LoadingProcess.TickLoading: the window is exactly the time the current stage
-        // is the AwaitTextureCompression iterator.
-        private static void TickPrefix(object __instance)
+        // Only calls made inside the waiting iterator's tick may pump. A yield returns
+        // control to unrelated atlas users while the same iterator remains scheduled.
+        private static void TickPrefix(IEnumerator ___m_CurrentLoadingProcess, out bool __state)
         {
-            bool open = IsOpen(__instance);
-            if (open && !windowOpen)
+            __state = Active;
+            Active = Enabled && RuntimeOn && IsWindowInstance(___m_CurrentLoadingProcess);
+            if (Active && !windowOpen)
             {
                 windowOpen = true;
                 windowStart = Pumped;
             }
-            Active = open;
         }
 
-        private static void TickPostfix(object __instance)
+        private static void TickFinalizer(IEnumerator ___m_CurrentLoadingProcess, bool __state, Exception __exception)
         {
-            bool open = IsOpen(__instance);
-            if (!open)
-            {
-                Active = false;
-                if (windowOpen)
-                {
-                    windowOpen = false;
-                    Windows++;
-                    long pumped = Pumped - windowStart;
-                    if (pumped > 0)
-                        entry?.Logger.Log("Texture burst: pumped " + pumped + " extra Update calls during the wait window.");
-                }
-            }
-            else
-            {
-                Active = true;
-            }
-        }
-
-        private static void TickFinalizer(Exception __exception)
-        {
-            if (__exception != null) Active = false;
-        }
-
-        private static bool IsOpen(object instance)
-        {
-            if (instance == null || loadingCurrent == null || iteratorType == null) return false;
-            object current = loadingCurrent.GetValue(instance);
-            return IsWindowInstance(current);
+            Active = __state;
+            if (Active || !windowOpen || (__exception == null && IsWindowInstance(___m_CurrentLoadingProcess))) return;
+            windowOpen = false;
+            Windows++;
+            long pumped = Pumped - windowStart;
+            if (pumped > 0)
+                entry?.Logger.Log("Texture burst: pumped " + pumped + " extra Update calls during the wait window.");
         }
 
         private static void UpdatePostfix(CharacterAtlasService __instance)
@@ -207,10 +182,14 @@ namespace PerformanceImprove.LoadCleanup
             Reentering = true;
             try
             {
-                for (int i = 1; i < Burst; i++)
+                int pending = __instance.RequestsCount;
+                for (int i = 1; i < Burst && pending > 0 && Enabled && RuntimeOn && Active; i++)
                 {
                     __instance.Update();
                     Pumped++;
+                    int remaining = __instance.RequestsCount;
+                    if (remaining >= pending) break;
+                    pending = remaining;
                 }
             }
             catch (Exception ex)

@@ -6,6 +6,7 @@ using System.Reflection;
 using System.Reflection.Emit;
 using System.Runtime.CompilerServices;
 using HarmonyLib;
+using Kingmaker.Blueprints;
 using WrathDeferredNpcViews;
 using WrathLifecycleFix;
 
@@ -27,14 +28,44 @@ internal static class Program
     }
     private static void RunPolicy()
     {
-        Check(Policy.Blueprints.Count == 4 && Policy.Blueprints.All(id => id.Length == 32), "four GUIDs retained for optional narrow mode");
-        Check(Policy.Blueprints.All(id => Policy.Allowed(Policy.AreaId, id)), "allowlisted capital commoners accepted");
-        Check(!Policy.Allowed("other", Policy.Blueprints.First()), "other areas rejected");
-        Check(!Policy.Allowed(Policy.AreaId, "story-npc"), "malformed blueprint identifier rejected");
-        Check(!Policy.Allowed(Policy.AreaId, null), "unknown blueprint rejected");
-        Check(Policy.Allowed(Policy.AreaId, "11111111111111111111111111111111"), "broad mode includes unlisted NPC blueprints");
-        Check(!Policy.Allowed(Policy.AreaId, "11111111111111111111111111111111", false), "narrow mode still restricts its allowlist");
-        Check(!Policy.Allowed(Policy.StoryReturnAreaId, Policy.Blueprints.First()), "separate story return map excluded");
+        var peaceful = new BlueprintFaction { Peaceful = true, AssetGuid = BlueprintGuid.NewGuid() };
+        var civilian = new BlueprintUnit { AssetGuid = BlueprintGuid.NewGuid(), Faction = peaceful };
+        var factionRef = AccessTools.Field(typeof(BlueprintUnit), "m_Faction").GetValue(civilian);
+        AccessTools.Property(typeof(BlueprintReferenceBase), "Cached").SetValue(factionRef, peaceful);
+        Check(civilian.Faction.Peaceful && Policy.AllowedBlueprint(civilian, null, false),
+            "unlisted peaceful civilians are eligible in narrow mode");
+        Check(!Policy.IsCivilianFaction(null, peaceful) && !Policy.IsCivilianFaction(new BlueprintUnit(), null),
+            "missing blueprint or faction cannot establish noncombatant status");
+        Check(!Policy.AllowedBlueprint(null, peaceful, true) && !Policy.AllowedBlueprint(new BlueprintUnit(), peaceful, true),
+            "unknown and empty blueprint IDs are rejected even in broad mode");
+        var guard = new BlueprintFaction { NeverJoinCombat = true };
+        Check(!Policy.AllowedBlueprint(civilian, guard, false) && Policy.AllowedBlueprint(civilian, guard, true),
+            "attackable NeverJoinCombat units remain eligible only for broader guarded checks");
+        foreach (var faction in new[]
+        {
+            new BlueprintFaction { Neutral = true },
+            new BlueprintFaction { Peaceful = true, Neutral = true },
+            new BlueprintFaction { Peaceful = true, IsDirectlyControllable = true },
+            new BlueprintFaction { Peaceful = true, AlwaysEnemy = true },
+            new BlueprintFaction { Peaceful = true, EnemyForEveryone = true }
+        })
+            Check(!Policy.IsCivilianFaction(civilian, faction), "conflicting or combat-capable factions are not civilians");
+        civilian.AssetGuid = BlueprintGuid.Parse("6a4b1324c7eb87a49a9c781021734e72");
+        peaceful.Peaceful = false;
+        Check(!Policy.AllowedBlueprint(civilian, null, false) &&
+            Policy.AllowedBlueprint(civilian, new BlueprintFaction { Peaceful = true }, false),
+            "a former commoner ID has no privilege and saved faction overrides take precedence");
+        peaceful.Peaceful = true;
+        var attacks = new BlueprintFactionReference[] { null };
+        AccessTools.Field(typeof(BlueprintFaction), "m_AttackFactions").SetValue(peaceful, attacks);
+        Check(!Policy.IsCivilianFaction(civilian, null), "unresolved faction attack targets fail closed");
+        AccessTools.Field(typeof(BlueprintFaction), "m_AttackFactions").SetValue(peaceful, null);
+        civilian.FactionOverrides = new FactionOverrides();
+        AccessTools.Field(typeof(FactionOverrides), "m_AttackFactionsToAdd").SetValue(civilian.FactionOverrides, attacks);
+        Check(!Policy.IsCivilianFaction(civilian, peaceful), "unit attack overrides survive saved faction changes");
+        AccessTools.Field(typeof(FactionOverrides), "m_AttackFactionsToAdd").SetValue(civilian.FactionOverrides, null);
+        AccessTools.Field(typeof(FactionOverrides), "m_AttackFactionsToRemove").SetValue(civilian.FactionOverrides, attacks);
+        Check(Policy.IsCivilianFaction(civilian, null), "removing attack targets does not add combat potential");
         Check(Policy.KnownChapter(3) && Policy.KnownChapter(4) && Policy.KnownChapter(5) && Policy.KnownChapter(6) && !Policy.KnownChapter(2),
             "chapter four not blanket-disabled; unknown/siege chapters excluded");
         Check(!Policy.NeedsFull(true, true, true, false, 46 * 46, 45), "distant safe commoner stays deferred");
@@ -43,7 +74,9 @@ internal static class Program
         Check(Policy.NeedsFull(true, false, true, false, 100000, 45), "missing party fails open to full view");
         Check(Policy.NeedsFull(true, true, false, false, 100000, 45), "missing camera fails open to full view");
         Check(Policy.NeedsFull(false, true, true, false, 100000, 45), "changed safety restores full view");
-        Check(!Policy.Allowed(Policy.AreaId, new string('0', 32)), "empty blueprint GUID rejected in broad mode");
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 10000; i++) Policy.AllowedBlueprint(civilian, null, (i & 1) == 0);
+        Check(GC.GetAllocatedBytesForCurrentThread() == before, "broad and narrow NPC filtering avoid GUID strings and attack sets");
         Check(Policy.NeedsFull(true, true, true, false, double.NaN, 45), "invalid NaN position cannot leave a model deferred");
         Check(Policy.NeedsFull(true, true, true, false, double.PositiveInfinity, 45), "invalid infinite position restores full view");
 
@@ -160,6 +193,26 @@ internal static class Program
         WeakReference reference = AddUnrooted(weakSet);
         GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect();
         Check(!reference.IsAlive && weakSet.Snapshot().Count == 0, "pending work and completion records do not root units");
+        var crowd = new WeakWorkSet<object>(256);
+        var units = Enumerable.Range(0, 256).Select(_ => new object()).ToList();
+        foreach (var unit in units) crowd.Add(unit);
+        for (int i = 0; i < units.Count; i += 3) crowd.Complete(units[i]);
+        var pending = crowd.Snapshot();
+        Check(pending.SequenceEqual(units.Where((_, i) => i % 3 != 0)), "compaction retains stable scan priority");
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int scan = 0; scan < 1000; scan++) crowd.Snapshot(pending);
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Check(allocated == 0, "1000 warmed-up NPC queue scans allocate zero bytes, measured " + allocated);
+        var flush = AccessTools.MethodDelegate<Func<string, bool>>(AccessTools.Method(typeof(WrathDeferredNpcViews.Main), "Flush"));
+        flush("script_barrier");
+        before = GC.GetAllocatedBytesForCurrentThread();
+        for (int tick = 0; tick < 1000; tick++) flush("script_barrier");
+        allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Check(allocated == 0, "1000 empty combat barriers allocate zero bytes, measured " + allocated);
+        Check(crowd.PendingCount == 170 && crowd.MayHavePending && pending.Count == 170, "reused buffer and count reflect live entries only");
+        foreach (var unit in pending) crowd.Complete(unit);
+        Check(crowd.Snapshot(pending).Count == 0 && !crowd.MayHavePending, "drained scan releases strong references and stops polling");
+        GC.KeepAlive(units);
         GC.KeepAlive(first); GC.KeepAlive(second); GC.KeepAlive(third);
     }
     private sealed class Surrogate
@@ -255,6 +308,14 @@ internal static class Program
         var unit = typeof(Kingmaker.EntitySystem.Entities.UnitEntityData);
         Check(GameCompatibility.Matches(unit.Assembly.Location), "exact installed game hash accepted");
         Check(!GameCompatibility.Matches(typeof(Program).Assembly.Location), "different assembly hash rejected");
+        var filter = AccessTools.Method(typeof(Policy), nameof(Policy.AllowedBlueprint));
+        foreach (string name in new[] { "Safe", "EnterSpawner", "EnterPlaceholder" })
+            Check(PatchProcessor.GetOriginalInstructions(AccessTools.Method(typeof(WrathDeferredNpcViews.Main), name))
+                .Any(i => i.Calls(filter)), name + " applies the same faction-based NPC scope");
+        var hostile = AccessTools.Method(typeof(WrathDeferredNpcViews.Main), "IsBlueprintNonHostile");
+        var attackSet = AccessTools.PropertyGetter(typeof(BlueprintUnit), nameof(BlueprintUnit.AttackFactions));
+        Check(!PatchProcessor.GetOriginalInstructions(hostile).Any(i => i.Calls(attackSet)),
+            "rechecking pending models does not construct the blueprint attack set");
         var request = AccessTools.Method(typeof(Kingmaker.ResourceManagement.BundledResourceHandle<Kingmaker.View.UnitEntityView>), "Request");
         var getter = AccessTools.Method(unit, "CreateView");
         var original = PatchProcessor.GetOriginalInstructions(getter).ToList();
