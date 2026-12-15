@@ -1,0 +1,285 @@
+name: Release to Nexus Mods
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "GitHub Release tag to upload (e.g. v0.10.0)"
+        required: true
+        type: string
+      category:
+        description: "Nexus Mods file category"
+        required: false
+        default: "main"
+        type: choice
+        options:
+          - main
+          - optional
+          - update
+          - miscellaneous
+      dry_run:
+        description: "Validate release zip and changelog without uploading to Nexus Mods"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nexus-release-${{ github.event.release.tag_name || inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  upload-to-nexus:
+    name: Validate & Upload to Nexus Mods
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download release zip, verify package, and resolve changelog
+        id: prepare
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_TAG: ${{ github.event.release.tag_name }}
+          EVENT_BODY: ${{ github.event.release.body }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_CATEGORY: ${{ inputs.category }}
+          VAR_CATEGORY: ${{ vars.NEXUSMODS_CATEGORY }}
+        run: |
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          import re
+          import subprocess
+          import uuid
+          import zipfile
+          from pathlib import Path
+
+          event_name = os.environ["EVENT_NAME"]
+          tag = (os.environ["EVENT_TAG"] if event_name == "release" else os.environ["INPUT_TAG"]).strip()
+          if not tag:
+              raise SystemExit("Release tag is empty.")
+
+          version = re.sub(r"^[vV]", "", tag)
+          if not re.fullmatch(r"\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?", version):
+              raise SystemExit(f"Tag '{tag}' does not resolve to a valid version string (got '{version}').")
+
+          category = (os.environ.get("INPUT_CATEGORY") or os.environ.get("VAR_CATEGORY") or "main").strip()
+
+          view_proc = subprocess.run(
+              ["gh", "release", "view", tag, "--json", "tagName,body,assets"],
+              capture_output=True,
+              text=True,
+          )
+          if view_proc.returncode != 0:
+              raise SystemExit(f"Failed to read GitHub Release '{tag}': {view_proc.stderr.strip()}")
+
+          release_data = json.loads(view_proc.stdout)
+          assets = [a["name"] for a in release_data.get("assets", [])]
+          expected_asset = f"PerformanceImprove-{version}.zip"
+          if expected_asset in assets:
+              asset_name = expected_asset
+          else:
+              candidates = [name for name in assets if name.startswith("PerformanceImprove-") and name.endswith(".zip")]
+              if len(candidates) == 1:
+                  asset_name = candidates[0]
+              else:
+                  raise SystemExit(
+                      f"Release '{tag}' is missing expected asset '{expected_asset}'. Found assets: {assets}"
+                  )
+
+          archive_path = Path(asset_name)
+          dl_proc = subprocess.run(
+              ["gh", "release", "download", tag, "--pattern", asset_name, "--output", str(archive_path), "--clobber"],
+              capture_output=True,
+              text=True,
+          )
+          if dl_proc.returncode != 0:
+              raise SystemExit(f"Failed to download asset '{asset_name}': {dl_proc.stderr.strip()}")
+
+          # Must stay aligned with the manifest in scripts/build-performance-improve.ps1
+          expected_entries = {
+              "PerformanceImprove/PerformanceImprove.dll",
+              "PerformanceImprove/Info.json",
+              "PerformanceImprove/README.md",
+              "PerformanceImprove/merchant-sale-cleanup.md",
+              "PerformanceImprove/load-cleanup.md",
+              "PerformanceImprove/diagnostics-log.md",
+          }
+          with zipfile.ZipFile(archive_path, "r") as zf:
+              normalized = []
+              for raw in zf.namelist():
+                  norm = raw.replace("\\", "/")
+                  if norm.startswith("/") or ".." in norm.split("/"):
+                      raise SystemExit(f"Unsafe zip entry path: {raw}")
+                  if norm.endswith("/"):
+                      continue
+                  normalized.append((norm, raw))
+
+              found_map = {norm: raw for norm, raw in normalized}
+              if len(normalized) != len(found_map):
+                  raise SystemExit(f"Duplicate entries detected in '{asset_name}'.")
+
+              missing = sorted(expected_entries - set(found_map))
+              extra = sorted(set(found_map) - expected_entries)
+              if missing or extra:
+                  raise SystemExit(
+                      f"Archive '{asset_name}' layout mismatch. Missing: {missing}; Unexpected: {extra}"
+                  )
+
+              dll_bytes = zf.read(found_map["PerformanceImprove/PerformanceImprove.dll"])
+              if len(dll_bytes) < 2 or dll_bytes[:2] != b"MZ":
+                  raise SystemExit("PerformanceImprove.dll is empty or not a valid PE/DLL file.")
+
+              info = json.loads(zf.read(found_map["PerformanceImprove/Info.json"]).decode("utf-8-sig"))
+              if info.get("Id") != "PerformanceImprove" or info.get("AssemblyName") != "PerformanceImprove.dll":
+                  raise SystemExit(f"Unexpected Info.json metadata: {info}")
+              if info.get("Version") != version:
+                  raise SystemExit(
+                      f"Version mismatch: Release tag '{tag}' -> '{version}', but Info.json has '{info.get('Version')}'."
+                  )
+
+          sha256 = hashlib.sha256(archive_path.read_bytes()).hexdigest()
+
+          # Prefer GitHub Release body (including GitHub's "Generate release notes");
+          # if empty, generate a bullet list from Git commits since the previous tag.
+          raw_body = (os.environ.get("EVENT_BODY") if event_name == "release" else release_data.get("body")) or ""
+          changelog = raw_body.replace("\r\n", "\n").replace("\r", "\n").strip()
+          changelog_source = "GitHub Release body"
+
+          if not changelog:
+              subprocess.run(["git", "fetch", "--tags", "--force"], check=False, capture_output=True)
+              prev_proc = subprocess.run(
+                  ["git", "describe", "--tags", "--abbrev=0", f"{tag}^"],
+                  capture_output=True,
+                  text=True,
+              )
+              if prev_proc.returncode == 0 and prev_proc.stdout.strip():
+                  prev_tag = prev_proc.stdout.strip()
+                  rev_range = f"{prev_tag}..{tag}"
+                  header = f"Changes since {prev_tag}:"
+              else:
+                  rev_range = tag
+                  header = f"Changes in {tag}:"
+
+              log_proc = subprocess.run(
+                  ["git", "log", "--no-merges", "--pretty=format:- %s (%h)", rev_range],
+                  capture_output=True,
+                  text=True,
+              )
+              commits = log_proc.stdout.strip()
+              if not commits:
+                  log_proc = subprocess.run(
+                      ["git", "log", "-n", "10", "--pretty=format:- %s (%h)", tag],
+                      capture_output=True,
+                      text=True,
+                  )
+                  commits = log_proc.stdout.strip()
+              if not commits:
+                  commits = f"- Release {tag}"
+              changelog = f"{header}\n\n{commits}"
+              changelog_source = f"Git commits fallback ({rev_range})"
+
+          def set_output(name: str, value: str) -> None:
+              out_path = Path(os.environ["GITHUB_OUTPUT"])
+              if "\n" in value or "\r" in value:
+                  delimiter = f"EOF_{uuid.uuid4().hex}"
+                  with out_path.open("a", encoding="utf-8") as fh:
+                      fh.write(f"{name}<<{delimiter}\n{value}\n{delimiter}\n")
+              else:
+                  with out_path.open("a", encoding="utf-8") as fh:
+                      fh.write(f"{name}={value}\n")
+
+          set_output("tag", tag)
+          set_output("version", version)
+          set_output("filename", str(archive_path))
+          set_output("sha256", sha256)
+          set_output("category", category)
+          set_output("changelog", changelog)
+          set_output("changelog_source", changelog_source)
+
+          print(f"Verified package: {archive_path} (version={version}, sha256={sha256})")
+          print(f"Changelog source: {changelog_source}")
+          PY
+
+      - name: Verify Nexus Mods configuration
+        if: ${{ inputs.dry_run != true }}
+        env:
+          NEXUSMODS_API_KEY: ${{ secrets.NEXUSMODS_API_KEY }}
+          NEXUSMODS_MOD_ID: ${{ vars.NEXUSMODS_MOD_ID }}
+          NEXUSMODS_FILE_ID: ${{ vars.NEXUSMODS_FILE_ID }}
+        run: |
+          missing=0
+          if [ -z "$NEXUSMODS_API_KEY" ]; then
+            echo "::error::Missing repository secret NEXUSMODS_API_KEY (Settings -> Secrets and variables -> Actions -> Secrets)."
+            missing=1
+          fi
+          if [ -z "$NEXUSMODS_MOD_ID" ]; then
+            echo "::error::Missing repository variable NEXUSMODS_MOD_ID (Settings -> Secrets and variables -> Actions -> Variables)."
+            missing=1
+          fi
+          if [ -z "$NEXUSMODS_FILE_ID" ]; then
+            echo "::error::Missing repository variable NEXUSMODS_FILE_ID (Settings -> Secrets and variables -> Actions -> Variables)."
+            missing=1
+          fi
+          exit $missing
+
+      - name: Upload to Nexus Mods
+        id: nexus_upload
+        if: ${{ inputs.dry_run != true }}
+        uses: Nexus-Mods/upload-action@v1
+        with:
+          api_key: ${{ secrets.NEXUSMODS_API_KEY }}
+          mod_id: ${{ vars.NEXUSMODS_MOD_ID }}
+          file_id: ${{ vars.NEXUSMODS_FILE_ID }}
+          filename: ${{ steps.prepare.outputs.filename }}
+          version: ${{ steps.prepare.outputs.version }}
+          # Omit display_name to keep default or uncomment below to fix the title on Nexus Mods:
+          # display_name: "PerformanceImprove"
+          changelog: ${{ steps.prepare.outputs.changelog }}
+          category: ${{ steps.prepare.outputs.category }}
+          archive_existing_version: true
+          update_mod_version: true
+
+      - name: Write workflow summary
+        if: always() && steps.prepare.outcome == 'success'
+        env:
+          DRY_RUN: ${{ inputs.dry_run == true }}
+          TAG: ${{ steps.prepare.outputs.tag }}
+          VERSION: ${{ steps.prepare.outputs.version }}
+          FILENAME: ${{ steps.prepare.outputs.filename }}
+          SHA256: ${{ steps.prepare.outputs.sha256 }}
+          CATEGORY: ${{ steps.prepare.outputs.category }}
+          CHANGELOG_SOURCE: ${{ steps.prepare.outputs.changelog_source }}
+          CHANGELOG: ${{ steps.prepare.outputs.changelog }}
+          VERSION_ID: ${{ steps.nexus_upload.outputs.version_id }}
+        run: |
+          {
+            echo "### Nexus Mods Release Summary"
+            echo ""
+            echo "- **Tag**: \`$TAG\`"
+            echo "- **Version**: \`$VERSION\`"
+            echo "- **Package**: \`$FILENAME\`"
+            echo "- **SHA256**: \`$SHA256\`"
+            echo "- **Category**: \`$CATEGORY\`"
+            echo "- **Dry Run**: \`$DRY_RUN\`"
+            echo "- **Changelog Source**: $CHANGELOG_SOURCE"
+            if [ -n "$VERSION_ID" ]; then
+              echo "- **Nexus Version ID**: \`$VERSION_ID\`"
+            fi
+            echo ""
+            echo "#### Changelog"
+            echo ""
+            echo '```markdown'
+            printf '%s\n' "$CHANGELOG"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
