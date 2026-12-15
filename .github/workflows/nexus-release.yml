@@ -24,6 +24,11 @@ on:
         required: false
         default: ""
         type: string
+      sync_description:
+        description: "Sync docs/nexus-description.bbcode to the Nexus Mods page description"
+        required: false
+        default: true
+        type: boolean
       dry_run:
         description: "Validate release zip and changelog without uploading to Nexus Mods"
         required: false
@@ -85,6 +90,7 @@ jobs:
               ["gh", "release", "view", tag, "--json", "tagName,body,assets"],
               capture_output=True,
               text=True,
+              encoding="utf-8",
           )
           if view_proc.returncode != 0:
               raise SystemExit(f"Failed to read GitHub Release '{tag}': {view_proc.stderr.strip()}")
@@ -181,6 +187,7 @@ jobs:
                   ["git", "log", "--no-merges", "--pretty=format:- %s (%h)", rev_range],
                   capture_output=True,
                   text=True,
+                  encoding="utf-8",
               )
               commits = log_proc.stdout.strip()
               if not commits:
@@ -188,6 +195,7 @@ jobs:
                       ["git", "log", "-n", "10", "--pretty=format:- %s (%h)", tag],
                       capture_output=True,
                       text=True,
+                      encoding="utf-8",
                   )
                   commits = log_proc.stdout.strip()
               if not commits:
@@ -295,6 +303,27 @@ jobs:
           changelog = markdown_to_nexus_text(raw_changelog)
           description = build_file_description(changelog, version, os.environ.get("INPUT_DESCRIPTION", ""))
 
+          # Extract docs/nexus-description.bbcode from the release tag if present
+          bbcode_proc = subprocess.run(
+              ["git", "show", f"{tag}:docs/nexus-description.bbcode"],
+              capture_output=True,
+              text=True,
+              encoding="utf-8",
+          )
+          has_bbcode = "false"
+          bbcode_file = Path(".nexus-description.bbcode")
+          if bbcode_proc.returncode == 0 and bbcode_proc.stdout.strip():
+              bbcode_text = bbcode_proc.stdout.replace("\r\n", "\n").replace("\r", "\n").strip()
+              for bb_tag in ("b", "quote", "list", "spoiler", "size", "url", "font", "olist"):
+                  opened = len(re.findall(rf"\[{bb_tag}(?:=[^\]]+)?\]", bbcode_text))
+                  closed = len(re.findall(rf"\[/{bb_tag}\]", bbcode_text))
+                  if opened != closed:
+                      raise SystemExit(
+                          f"Unbalanced BBCode tag '[{bb_tag}]' in {tag}:docs/nexus-description.bbcode ({opened} open vs {closed} close)."
+                      )
+              bbcode_file.write_text(bbcode_text, encoding="utf-8")
+              has_bbcode = "true"
+
           def set_output(name: str, value: str) -> None:
               out_path = Path(os.environ["GITHUB_OUTPUT"])
               if "\n" in value or "\r" in value:
@@ -313,10 +342,13 @@ jobs:
           set_output("description", description)
           set_output("changelog", changelog)
           set_output("changelog_source", changelog_source)
+          set_output("has_bbcode", has_bbcode)
+          set_output("bbcode_file", str(bbcode_file) if has_bbcode == "true" else "")
 
           print(f"Verified package: {archive_path} (version={version}, sha256={sha256})")
           print(f"Description ({len(description)} chars): {description}")
           print(f"Changelog source: {changelog_source}")
+          print(f"Mod page BBCode staged: {has_bbcode}")
           PY
 
       - name: Verify Nexus Mods configuration
@@ -359,6 +391,39 @@ jobs:
           archive_existing_version: true
           update_mod_version: true
 
+      - name: Update Nexus Mods page description
+        id: update_page_desc
+        if: ${{ inputs.dry_run != true && inputs.sync_description != false && steps.prepare.outputs.has_bbcode == 'true' }}
+        env:
+          NEXUSMODS_API_KEY: ${{ secrets.NEXUSMODS_API_KEY }}
+          NEXUSMODS_MOD_ID: ${{ vars.NEXUSMODS_MOD_ID }}
+          BBCODE_FILE: ${{ steps.prepare.outputs.bbcode_file }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import urllib.request
+          from pathlib import Path
+
+          bbcode = Path(os.environ["BBCODE_FILE"]).read_text(encoding="utf-8")
+          mod_id = os.environ["NEXUSMODS_MOD_ID"].strip()
+          url = f"https://api.nexusmods.com/v3/mods/{mod_id}"
+          payload = json.dumps({"description": bbcode}).encode("utf-8")
+          req = urllib.request.Request(
+              url,
+              data=payload,
+              headers={
+                  "apikey": os.environ["NEXUSMODS_API_KEY"],
+                  "Accept": "application/json",
+                  "Content-Type": "application/json",
+                  "User-Agent": "PerformanceImprove-ReleaseWorkflow/1.0",
+              },
+              method="PATCH",
+          )
+          with urllib.request.urlopen(req, timeout=30) as resp:
+              print(f"Updated mod page description ({len(bbcode)} chars), HTTP {resp.status}")
+          PY
+
       - name: Write workflow summary
         if: always() && steps.prepare.outcome == 'success'
         env:
@@ -371,6 +436,8 @@ jobs:
           DESCRIPTION: ${{ steps.prepare.outputs.description }}
           CHANGELOG_SOURCE: ${{ steps.prepare.outputs.changelog_source }}
           CHANGELOG: ${{ steps.prepare.outputs.changelog }}
+          HAS_BBCODE: ${{ steps.prepare.outputs.has_bbcode }}
+          PAGE_DESC_OUTCOME: ${{ steps.update_page_desc.outcome }}
           VERSION_ID: ${{ steps.nexus_upload.outputs.version_id }}
         run: |
           {
@@ -384,6 +451,7 @@ jobs:
             echo "- **Description**: $DESCRIPTION"
             echo "- **Dry Run**: \`$DRY_RUN\`"
             echo "- **Changelog Source**: $CHANGELOG_SOURCE"
+            echo "- **Page BBCode Found**: \`$HAS_BBCODE\` (step outcome: \`$PAGE_DESC_OUTCOME\`)"
             if [ -n "$VERSION_ID" ]; then
               echo "- **Nexus Version ID**: \`$VERSION_ID\`"
             fi
