@@ -236,15 +236,15 @@ jobs:
       - name: Upload to Nexus Mods
         id: nexus_upload
         if: ${{ inputs.dry_run != true }}
-        uses: Nexus-Mods/upload-action@v1
+        # Nexus-Mods/upload-action has not published a moving v1 tag yet; pin to latest beta release.
+        uses: Nexus-Mods/upload-action@v1.0.0-beta.11
         with:
           api_key: ${{ secrets.NEXUSMODS_API_KEY }}
           mod_id: ${{ vars.NEXUSMODS_MOD_ID }}
           file_id: ${{ vars.NEXUSMODS_FILE_ID }}
           filename: ${{ steps.prepare.outputs.filename }}
           version: ${{ steps.prepare.outputs.version }}
-          # Omit display_name to keep default or uncomment below to fix the title on Nexus Mods:
-          # display_name: "PerformanceImprove"
+          display_name: "PerformanceImprove ${{ steps.prepare.outputs.version }}"
           changelog: ${{ steps.prepare.outputs.changelog }}
           category: ${{ steps.prepare.outputs.category }}
           archive_existing_version: true
