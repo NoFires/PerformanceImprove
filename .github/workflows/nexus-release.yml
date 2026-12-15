@@ -314,7 +314,10 @@ jobs:
           bbcode_file = Path(".nexus-description.bbcode")
           if bbcode_proc.returncode == 0 and bbcode_proc.stdout.strip():
               bbcode_text = bbcode_proc.stdout.replace("\r\n", "\n").replace("\r", "\n").strip()
-              for bb_tag in ("b", "quote", "list", "spoiler", "size", "url", "font", "olist"):
+              if "[olist]" in bbcode_text or "[/olist]" in bbcode_text:
+                  print(f"::warning::Replacing unsupported [olist] BBCode tags with [list] in {tag}:docs/nexus-description.bbcode")
+                  bbcode_text = bbcode_text.replace("[olist]", "[list]").replace("[/olist]", "[/list]")
+              for bb_tag in ("b", "i", "quote", "list", "spoiler", "size", "url", "font", "color"):
                   opened = len(re.findall(rf"\[{bb_tag}(?:=[^\]]+)?\]", bbcode_text))
                   closed = len(re.findall(rf"\[/{bb_tag}\]", bbcode_text))
                   if opened != closed:
