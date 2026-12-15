@@ -19,6 +19,11 @@ on:
           - optional
           - update
           - miscellaneous
+      description:
+        description: "Optional short file description (<=255 chars; auto-generated if empty)"
+        required: false
+        default: ""
+        type: string
       dry_run:
         description: "Validate release zip and changelog without uploading to Nexus Mods"
         required: false
@@ -52,6 +57,7 @@ jobs:
           EVENT_BODY: ${{ github.event.release.body }}
           INPUT_TAG: ${{ inputs.tag }}
           INPUT_CATEGORY: ${{ inputs.category }}
+          INPUT_DESCRIPTION: ${{ inputs.description }}
           VAR_CATEGORY: ${{ vars.NEXUSMODS_CATEGORY }}
         run: |
           python3 - <<'PY'
@@ -153,10 +159,10 @@ jobs:
           # Prefer GitHub Release body (including GitHub's "Generate release notes");
           # if empty, generate a bullet list from Git commits since the previous tag.
           raw_body = (os.environ.get("EVENT_BODY") if event_name == "release" else release_data.get("body")) or ""
-          changelog = raw_body.replace("\r\n", "\n").replace("\r", "\n").strip()
+          raw_changelog = raw_body.replace("\r\n", "\n").replace("\r", "\n").strip()
           changelog_source = "GitHub Release body"
 
-          if not changelog:
+          if not raw_changelog:
               subprocess.run(["git", "fetch", "--tags", "--force"], check=False, capture_output=True)
               prev_proc = subprocess.run(
                   ["git", "describe", "--tags", "--abbrev=0", f"{tag}^"],
@@ -186,8 +192,108 @@ jobs:
                   commits = log_proc.stdout.strip()
               if not commits:
                   commits = f"- Release {tag}"
-              changelog = f"{header}\n\n{commits}"
+              raw_changelog = f"{header}\n\n{commits}"
               changelog_source = f"Git commits fallback ({rev_range})"
+
+          def markdown_to_nexus_text(text: str) -> str:
+              lines = []
+              in_fence = False
+              for raw_line in text.splitlines():
+                  line = raw_line.rstrip()
+                  if re.match(r"^\s*```", line):
+                      in_fence = not in_fence
+                      continue
+                  if not in_fence:
+                      # Strip blockquote prefix
+                      line = re.sub(r"^\s*>\s?", "", line)
+                      # Convert markdown headings (# Heading) to plain section headers
+                      heading = re.match(r"^\s*#{1,6}\s+(.+?)\s*$", line)
+                      if heading:
+                          title = heading.group(1).strip()
+                          line = title if title.endswith((":", "：")) else f"{title}:"
+                      # Normalize list bullets
+                      line = re.sub(r"^\s*[*•]\s+", "- ", line)
+                  # Convert [label](url) -> label (url) or url
+                  line = re.sub(
+                      r"\[([^\]]+)\]\((https?://[^)\s]+)\)",
+                      lambda m: m.group(2) if m.group(1).strip() == m.group(2).strip() else f"{m.group(1)} ({m.group(2)})",
+                      line,
+                  )
+                  # Strip inline code, bold, and boundary-safe italics without touching identifiers like Hurlun_DH
+                  line = re.sub(r"`([^`]+)`", r"\1", line)
+                  line = re.sub(r"\*\*([^\n*]+?)\*\*", r"\1", line)
+                  line = re.sub(r"(?<!\w)__([^\n_]+?)__(?!\w)", r"\1", line)
+                  line = re.sub(r"(?<!\*)\*(?!\s)([^\n*]+?)(?<!\s)\*(?!\*)", r"\1", line)
+                  line = re.sub(r"(?:^|(?<=\s))_([^\n_]+?)_(?=\s|$|[.,;:!?])", r"\1", line)
+                  lines.append(line)
+
+              # Collapse consecutive blank lines to at most one
+              cleaned = []
+              prev_blank = True
+              for line in lines:
+                  if not line.strip():
+                      if not prev_blank:
+                          cleaned.append("")
+                      prev_blank = True
+                  else:
+                      cleaned.append(line)
+                      prev_blank = False
+              while cleaned and not cleaned[-1]:
+                  cleaned.pop()
+              return "\n".join(cleaned)
+
+          def truncate_text(text: str, limit: int = 250) -> str:
+              compact = re.sub(r"\s+", " ", text).strip()
+              if len(compact) <= limit:
+                  return compact
+              cut = compact[: limit - 3]
+              boundary = max(cut.rfind(" "), cut.rfind("；"), cut.rfind("。"), cut.rfind(";"), cut.rfind(","))
+              if boundary >= int(limit * 0.6):
+                  cut = cut[:boundary]
+              return cut.rstrip(" ,;；。-•") + "..."
+
+          def build_file_description(clean_text: str, ver: str, override: str) -> str:
+              if override.strip():
+                  return truncate_text(override)
+
+              bullets = []
+              prose = []
+              skip_prefixes = (
+                  "Download PerformanceImprove-",
+                  "在 Assets 下载",
+                  "Verification / 验证记录",
+                  "Changes / 完整改动",
+                  "ZIP SHA256",
+              )
+              for line in clean_text.splitlines():
+                  s = line.strip()
+                  if not s or s.endswith((":", "：")):
+                      continue
+                  if s.startswith("- "):
+                      item = s[2:].strip()
+                      if item and not item.startswith(skip_prefixes):
+                          bullets.append(item)
+                  elif not s.startswith(skip_prefixes):
+                      prose.append(s)
+
+              candidates = bullets or prose
+              if not candidates:
+                  return f"PerformanceImprove {ver}"
+
+              summary = ""
+              for item in candidates:
+                  joined = f"{summary} • {item}" if summary else item
+                  if len(joined) <= 250:
+                      summary = joined
+                  elif not summary:
+                      summary = truncate_text(item)
+                      break
+                  else:
+                      break
+              return summary or f"PerformanceImprove {ver}"
+
+          changelog = markdown_to_nexus_text(raw_changelog)
+          description = build_file_description(changelog, version, os.environ.get("INPUT_DESCRIPTION", ""))
 
           def set_output(name: str, value: str) -> None:
               out_path = Path(os.environ["GITHUB_OUTPUT"])
@@ -204,10 +310,12 @@ jobs:
           set_output("filename", str(archive_path))
           set_output("sha256", sha256)
           set_output("category", category)
+          set_output("description", description)
           set_output("changelog", changelog)
           set_output("changelog_source", changelog_source)
 
           print(f"Verified package: {archive_path} (version={version}, sha256={sha256})")
+          print(f"Description ({len(description)} chars): {description}")
           print(f"Changelog source: {changelog_source}")
           PY
 
@@ -245,6 +353,7 @@ jobs:
           filename: ${{ steps.prepare.outputs.filename }}
           version: ${{ steps.prepare.outputs.version }}
           display_name: "PerformanceImprove ${{ steps.prepare.outputs.version }}"
+          description: ${{ steps.prepare.outputs.description }}
           changelog: ${{ steps.prepare.outputs.changelog }}
           category: ${{ steps.prepare.outputs.category }}
           archive_existing_version: true
@@ -259,6 +368,7 @@ jobs:
           FILENAME: ${{ steps.prepare.outputs.filename }}
           SHA256: ${{ steps.prepare.outputs.sha256 }}
           CATEGORY: ${{ steps.prepare.outputs.category }}
+          DESCRIPTION: ${{ steps.prepare.outputs.description }}
           CHANGELOG_SOURCE: ${{ steps.prepare.outputs.changelog_source }}
           CHANGELOG: ${{ steps.prepare.outputs.changelog }}
           VERSION_ID: ${{ steps.nexus_upload.outputs.version_id }}
@@ -271,6 +381,7 @@ jobs:
             echo "- **Package**: \`$FILENAME\`"
             echo "- **SHA256**: \`$SHA256\`"
             echo "- **Category**: \`$CATEGORY\`"
+            echo "- **Description**: $DESCRIPTION"
             echo "- **Dry Run**: \`$DRY_RUN\`"
             echo "- **Changelog Source**: $CHANGELOG_SOURCE"
             if [ -n "$VERSION_ID" ]; then
