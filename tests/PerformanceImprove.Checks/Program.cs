@@ -145,6 +145,16 @@ internal static class Program
             Check(PerformanceImprove.Main.LifecycleOwner != PerformanceImprove.Main.NpcOwner && PerformanceImprove.Main.LifecycleOwner.StartsWith("PerformanceImprove.") &&
                 PerformanceImprove.Main.NpcOwner.StartsWith("PerformanceImprove."), "independent Harmony ownership uses the new Mod identity");
 
+            Check(AuraSchedule.Eligible(true, true, false) && !AuraSchedule.Eligible(false, true, false) &&
+                !AuraSchedule.Eligible(true, false, false) && !AuraSchedule.Eligible(true, true, true),
+                "exclude mixed or hostile effects, non-player casters and tactical combat");
+            Check(!new Configuration().FriendlyAuraScans, "friendly aura scans are opt-in");
+            Check(AuraSchedule.Due(-1, 0, false, false) && AuraSchedule.Due(100, 2, true, true) &&
+                AuraSchedule.Due(100, 101, true, false) && AuraSchedule.Due(100, 101, false, true),
+                "first scan, frame reset and combat transitions are immediate");
+            Check(!AuraSchedule.Due(100, 105, true, true) && AuraSchedule.Due(100, 106, true, true) &&
+                !AuraSchedule.Due(100, 119, false, false) && AuraSchedule.Due(100, 120, false, false),
+                "combat and exploration scan intervals");
             RunLocalizationChecks();
             Console.WriteLine($"{checks} checks passed"); return 0;
         }

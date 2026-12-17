@@ -39,6 +39,8 @@ namespace PerformanceImprove
 
     internal sealed class FeatureGroup
     {
+        internal readonly FeatureSlot FriendlyAuraScans = new FeatureSlot(
+            FriendlyAuraScansPatch.Install, FriendlyAuraScansPatch.Toggle, FriendlyAuraScansPatch.Unload, _ => { });
         internal readonly FeatureSlot Lifecycle, Npc, Merchant, Diagnostics, LoadCleanup, Spellbook, Progression;
         internal bool Enabled { get; private set; }
         internal FeatureGroup(FeatureSlot lifecycle, FeatureSlot npc, FeatureSlot merchant = null, FeatureSlot diagnostics = null,
@@ -57,13 +59,15 @@ namespace PerformanceImprove
             if (merchant) Merchant?.Set(true);
             if (progression) Progression?.Set(true);
             // One feature may remain usable if another's runtime layout is incompatible.
-            Enabled = !(lifecycle || npc || merchant || diagnostics || loadCleanup || spellbook || progression) ||
+            Enabled = FriendlyAuraScans.Active || !(lifecycle || npc || merchant || diagnostics || loadCleanup || spellbook || progression) ||
                 Lifecycle.Active || Npc.Active || Merchant?.Active == true || LoadCleanup?.Active == true ||
                 Spellbook?.Active == true || Progression?.Active == true || Diagnostics?.Active == true;
             return Enabled;
         }
         internal bool Disable(Func<bool> stopDispatcher = null)
         {
+            bool restoreScans = FriendlyAuraScans.Active;
+            if (restoreScans && !FriendlyAuraScans.Set(false)) return false;
             // Restore models first and keep observing until teardown finishes.
             var slots = new[] { Npc, Merchant, LoadCleanup, Lifecycle, Spellbook, Progression, Diagnostics };
             int stopped = 0;
@@ -83,12 +87,14 @@ namespace PerformanceImprove
                 bool reopenLog = stopped > 0 && slots[stopped - 1] == Diagnostics;
                 if (reopenLog) stopped--;
                 while (stopped > 0) slots[--stopped].Set(true);
+                if (restoreScans) FriendlyAuraScans.Set(true);
                 if (reopenLog) Diagnostics.Set(true);
                 return false;
             }
         }
         internal bool Unload()
         {
+            if (!FriendlyAuraScans.Unload()) return false;
             if (!Npc.Unload() || !(Merchant?.Unload() ?? true) || !(LoadCleanup?.Unload() ?? true) || !Lifecycle.Unload()) return false;
             if (Spellbook?.Unload() == false || Progression?.Unload() == false || Diagnostics?.Unload() == false) return false;
             Enabled = false; return true;

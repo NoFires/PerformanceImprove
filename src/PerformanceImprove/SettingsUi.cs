@@ -543,6 +543,13 @@ namespace PerformanceImprove
                     ApplyLoadToggle(ref config.FastTextureWait, fastTexture, v => LoadFeature.ConfigureTexture(v, config.TextureWaitBurst), syncLoadSlot);
                 GUILayout.Label(L10n.Format("sec.adv.fast_texture.hint", zh, LoadFeature.PumpedTextures), hintStyle);
 
+                bool friendlyAuraScans = GUILayout.Toggle(config.FriendlyAuraScans, L10n.Get("sec.runtime.aura_scans.label", zh));
+                if (friendlyAuraScans != config.FriendlyAuraScans && (!features.Enabled || features.FriendlyAuraScans.Set(friendlyAuraScans)))
+                    config.FriendlyAuraScans = friendlyAuraScans;
+                GUILayout.Label(L10n.Get("sec.runtime.aura_scans.hint", zh), hintStyle);
+                if (features.FriendlyAuraScans.Error != null) GUILayout.Label(features.FriendlyAuraScans.Error, errorStyle);
+                GUILayout.Space(4f);
+
                 bool fastSpell = GUILayout.Toggle(config.SpellbookCopyFast, L10n.Get("sec.adv.spellbook_fast.label", zh));
                 if (fastSpell != config.SpellbookCopyFast && (!features.Enabled || features.Spellbook.Set(fastSpell)))
                 {
