@@ -471,6 +471,14 @@ namespace PerformanceImprove
                     "CharGen/Level-Up stats: merged preview rebuilds {0} | reused markers {1} | skipped search rebuilds {2}")
             },
             {
+                "sec.runtime.party_buffs.label",
+                new Entry("按需加载队伍状态图标", "Load party buff overflow on demand")
+            },
+            {
+                "sec.runtime.party_buffs.hint",
+                new Entry("仅展开时创建额外图标，收起时回收。与 WrathTweaks 互斥。", "Recycle hidden icons on collapse. Unavailable with WrathTweaks.")
+            },
+            {
                 "sec.runtime.progression.label",
                 new Entry("[实验] 加快角色进展页打开", "[Experimental] Faster character progression panel")
             },

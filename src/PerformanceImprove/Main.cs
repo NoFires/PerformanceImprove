@@ -57,6 +57,7 @@ namespace PerformanceImprove
         public bool DeferAreaAssetUnload = true;
         // CharGen & Level-Up: batch redundant UpdatePreview rebuilds and reuse recommendation markers.
         public bool FastCharGenAndLevelUp = true;
+        public bool LazyPartyBuffs;
         public bool FastProgressionPanel = false;
         // Runtime/Level-Up fonts: skip O(N^2) runtime kerning rescans on CJK fonts, use 2048@42px atlases, and cache FontMod.
         public bool FastFontRendering = true;
@@ -194,6 +195,7 @@ namespace PerformanceImprove
 
         private static bool EnableFeatures()
         {
+            if (configuration.LazyPartyBuffs) features.LazyPartyBuffs.Set(true);
             if (configuration.ModTimings && !ModRanking.Start()) entry.Logger.Log("Mod timings: " + ModRanking.Error);
             return features.Enable(configuration.LifecycleCleanup, configuration.DeferredNpcViews,
                 configuration.MerchantSaleCleanup, configuration.Diagnostics, AnyLoadFeatureEnabled(configuration),
@@ -257,6 +259,7 @@ namespace PerformanceImprove
             if (features?.LoadCleanup.Error != null) entry.Logger.Log("Load cleanup: " + features.LoadCleanup.Error);
             if (features?.Diagnostics.Error != null) entry.Logger.Log("Diagnostics: " + (diagnostics?.LastError ?? features.Diagnostics.Error));
             if (features?.Spellbook.Error != null) entry.Logger.Log("Spellbook: " + features.Spellbook.Error);
+            if (features?.LazyPartyBuffs.Error != null) entry.Logger.Log("LazyPartyBuffs: " + features.LazyPartyBuffs.Error);
             if (features?.Progression.Error != null) entry.Logger.Log("Progression panel: " + features.Progression.Error);
             if (diagnostics != null && diagnostics.Missing.Count > 0)
                 entry.Logger.Log("Diagnostics: " + diagnostics.Missing.Count + " probe(s) unavailable on this game build.");
