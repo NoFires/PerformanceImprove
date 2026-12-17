@@ -27,6 +27,14 @@ internal static class Program
     {
         try
         {
+            Check(!new Configuration().LazyPartyBuffs, "party overflow is opt-in");
+            Check(PartyBuffLayout.Visible(false, 6) == 6 && PartyBuffLayout.Visible(false, 7) == 5,
+                "six icons fit and overflow reserves the trigger");
+            Check(PartyBuffLayout.Visible(true, 5) == 0 && PartyBuffLayout.Visible(false, 0) == 0,
+                "pet and empty bars have no main icons");
+            Check(PartyBuffLayout.Required(false, 30, false) == 5 && PartyBuffLayout.Required(false, 30, true) == 30 &&
+                PartyBuffLayout.Required(true, 30, false) == 0 && PartyBuffLayout.Required(true, 30, true) == 30,
+                "collapse and expand size the party and pet widget pools");
             var tuned = new Configuration { SpellbookCopyFast = false, MerchantSaleCleanup = false, IncrementalGc = false,
                 Diagnostics = false, TextureWaitBurst = 3, Npc = new WrathDeferredNpcViews.Settings { PrewarmRadius = 92 } };
             PerformanceProfile.Apply(tuned, Preset.Conservative);
