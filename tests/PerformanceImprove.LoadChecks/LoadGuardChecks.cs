@@ -19,6 +19,13 @@ internal static class LoadGuardChecks
     private static bool activeDuringTick;
     private static Exception tickError;
     private static long reserved, heap;
+    private static bool pressure, refreshed;
+    private static bool SystemPressure(bool refresh, ref bool __result)
+    {
+        refreshed = refresh;
+        __result = pressure;
+        return false;
+    }
     private static bool SystemRam(ref int __result) { __result = 32000; return false; }
     private static bool Memory(out long reservedMb, out long monoMb)
     {
@@ -122,6 +129,8 @@ internal static class LoadGuardChecks
         try
         {
             check(SaveGcSkip.Initialize(null, true), "save GC hook can attach");
+            harness.Patch(AccessTools.Method(typeof(PerformanceImprove.BackgroundBudget), "UnderPressure"),
+                prefix: new HarmonyMethod(typeof(LoadGuardChecks), nameof(SystemPressure)));
             harness.Patch(AccessTools.Method(typeof(Load), "SafeReadMemoryMb"),
                 prefix: new HarmonyMethod(typeof(LoadGuardChecks), nameof(Memory)));
             reserved = 2000;
@@ -165,12 +174,21 @@ internal static class LoadGuardChecks
             state.SetValue(iterator, 6);
             begin.Invoke(null, tick);
             state.SetValue(iterator, -1);
+            pressure = true;
+            refreshed = false;
+            check(Allow(), "low system headroom keeps save GC despite normal Unity and Mono readings");
+            check(refreshed, "save collection rechecks system memory before skipping");
+            pressure = false;
+            end.Invoke(null, new[] { tick[1] });
+            state.SetValue(iterator, 6);
+            begin.Invoke(null, tick);
+            state.SetValue(iterator, -1);
             SaveGcSkip.Toggle(false);
             check(Allow(), "turning off the host cancels an armed save GC skip");
             SaveGcSkip.Toggle(true);
             end.Invoke(null, new[] { tick[1] });
         }
-        finally { SaveGcSkip.Unload(); harness.UnpatchAll(harness.Id); }
+        finally { pressure = false; SaveGcSkip.Unload(); harness.UnpatchAll(harness.Id); }
     }
 
     internal static void VerifyCleanup(Action<bool, string> check)
@@ -222,6 +240,8 @@ internal static class LoadGuardChecks
         {
             harness.Patch(AccessTools.Method(typeof(Load), "SafeReadSystemMemoryMb"),
                 prefix: new HarmonyMethod(typeof(LoadGuardChecks), nameof(SystemRam)));
+            harness.Patch(AccessTools.Method(typeof(PerformanceImprove.BackgroundBudget), "UnderPressure"),
+                prefix: new HarmonyMethod(typeof(LoadGuardChecks), nameof(SystemPressure)));
             harness.Patch(AccessTools.Method(typeof(Load), "SafeReadMemoryMb"),
                 prefix: new HarmonyMethod(typeof(LoadGuardChecks), nameof(Memory)));
             Register(null);
@@ -246,6 +266,13 @@ internal static class LoadGuardChecks
             Load.Configure(true);
             reserved = 2000;
             heap = 1500;
+            pressure = true;
+            refreshed = false;
+            Register(new object[] { area, null, AutoSaveMode.None, false, null, null });
+            check(!Skip() && !Skip(), "system pressure keeps both area cleanups despite local headroom");
+            check(refreshed, "an area transition rechecks system memory before skipping");
+            end.Invoke(null, null);
+            pressure = false;
             for (int i = 0; i <= Load.SmartUnloadMaxConsecutiveSkips; i++)
             {
                 Register(new object[] { area, null, AutoSaveMode.None, false, null, null });
@@ -277,6 +304,7 @@ internal static class LoadGuardChecks
         finally
         {
             end.Invoke(null, null);
+            pressure = false;
             Load.ConfigureSmartAssetUnload(false);
             Load.Configure(false);
             harness.UnpatchAll(harness.Id);

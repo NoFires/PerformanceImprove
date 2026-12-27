@@ -1140,8 +1140,11 @@ namespace PerformanceImprove.LoadCleanup
             if (budget.Count == 0 || !Enabled || !RuntimeOn || materializingDepth != 0) return;
             double now = (double)System.Diagnostics.Stopwatch.GetTimestamp() / System.Diagnostics.Stopwatch.Frequency;
             if (now < nextBudget || LoadingProcess.Instance?.IsLoadingInProcess == true) return;
+            var frame = BackgroundBudget.Current;
+            if (frame != null && !frame.Allow()) return;
             nextBudget = now + NpcViews.BackgroundDelay(UnityEngine.Time.unscaledDeltaTime);
             DrainBudget();
+            frame?.Spent((System.Diagnostics.Stopwatch.GetTimestamp() / (double)System.Diagnostics.Stopwatch.Frequency - now) * 1000);
         }
 
         private static void DrainBudget()

@@ -6,6 +6,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using HarmonyLib;
 using Kingmaker;
 using Kingmaker.AreaLogic.Cutscenes;
@@ -15,6 +16,7 @@ using Kingmaker.Blueprints.Area;
 using Kingmaker.Blueprints.Root;
 using Kingmaker.Controllers;
 using Kingmaker.Controllers.Dialog;
+using Kingmaker.Designers.EventConditionActionSystem.Evaluators;
 using Kingmaker.Designers.EventConditionActionSystem.NamedParameters;
 using Kingmaker.ElementsSystem;
 using Kingmaker.EntitySystem;
@@ -61,7 +63,9 @@ namespace WrathDeferredNpcViews
         private const int Capacity = 4096;
         private static WeakWorkSet<UnitEntityData> work = new WeakWorkSet<UnitEntityData>(Capacity);
         private static readonly List<UnitEntityData> scanBuffer = new List<UnitEntityData>();
+        private static readonly List<WeakWorkSet<UnitEntityData>.State> scanStates = new List<WeakWorkSet<UnitEntityData>.State>();
         private static readonly List<Vector3> anchors = new List<Vector3>();
+        private static readonly BlueprintGuid drezen = BlueprintGuid.Parse(Policy.AreaId);
         private static readonly FieldInfo dummyFlag = AccessTools.Field(typeof(UnitEntityData), "<HasDummyView>k__BackingField");
         private static readonly FieldInfo sleepExtra = AccessTools.Field(typeof(SpawnerOptimizedUnit), "m_SleepWhenFarAway");
         private static readonly FieldInfo interactions = AccessTools.Field(typeof(UnitPartInteractions), "m_Interactions");
@@ -75,10 +79,19 @@ namespace WrathDeferredNpcViews
         private static readonly FieldInfo phRagdoll = AccessTools.Field(typeof(UnitPlaceholderEntityData), "m_Ragdoll");
         private static readonly FieldInfo phDismemberment = AccessTools.Field(typeof(UnitPlaceholderEntityData), "m_Dismemberment");
         private static readonly FieldInfo phRoaming = AccessTools.Field(typeof(UnitPlaceholderEntityData), "m_Roaming");
+        private static readonly FieldInfo animationUnit = AccessTools.Field(typeof(CommandUnitPlayCutsceneAnimation), "m_Unit");
         private static MethodInfo dxtGetInstance;
         private static PropertyInfo dxtRequestsProp;
-        private static bool enabled, session, barrier, createPatched, spawnPatched;
+        private static Func<int> dxtCount;
+        private static bool enabled, session, restoringSave, barrier, createPatched, spawnPatched;
         private static Type afterSceneIteratorType;
+        private static readonly Type sceneIteratorType = FindIteratorType(typeof(SceneLoader), "<LoadAreaCoroutine>");
+        private sealed class QueuedArea
+        {
+            internal BlueprintArea Area;
+            internal bool FromSave;
+        }
+        private static ConditionalWeakTable<IEnumerator, QueuedArea> queuedAreas = new ConditionalWeakTable<IEnumerator, QueuedArea>();
         private static int bypass, generation;
         private static double nextScan, nextLog, nextRetry, nextMemorySample, nextBackground;
         private static bool memoryPressure;
@@ -86,6 +99,9 @@ namespace WrathDeferredNpcViews
         private static BoundedCsv csv;
         private static readonly Stopwatch clock = Stopwatch.StartNew();
         internal static bool AdaptiveWarmup { get; set; } = true;
+        internal static bool RuntimeOptimizations { get; set; }
+        internal static Func<bool> BackgroundAvailable { get; set; }
+        internal static Action<double> BackgroundSpent { get; set; }
         internal static int PendingViews => work.PendingCount;
         internal static long RestoredViews => warmed;
         internal static long FailedViews => failed;
@@ -141,6 +157,7 @@ namespace WrathDeferredNpcViews
                     dxtRequestsProp = dxtType == null ? null : AccessTools.Property(dxtType, "RequestsCount");
                 }
                 catch { dxtGetInstance = null; dxtRequestsProp = null; }
+                dxtCount = BindRequestCount(dxtGetInstance, dxtRequestsProp);
                 settings = providedSettings ?? UnityModManager.ModSettings.Load<Settings>(entry);
                 if (float.IsNaN(settings.PrewarmRadius) || float.IsInfinity(settings.PrewarmRadius)) settings.PrewarmRadius = 45;
                 settings.PrewarmRadius = Mathf.Clamp(settings.PrewarmRadius, 25, 100);
@@ -178,7 +195,7 @@ namespace WrathDeferredNpcViews
             Patch(AccessTools.Method(typeof(EntityCreationController), "SpawnUnit", new[] { typeof(BlueprintUnit), typeof(Vector3), typeof(Quaternion), typeof(SceneEntitiesState), typeof(string) }),
                 prefix: nameof(TimeStart), finalizer: nameof(SpawnEnd), transpiler: nameof(SpawnRewrite));
             if (!createPatched || !spawnPatched) throw new InvalidOperationException("Resource request IL did not match; no deferral installed");
-            Patch(AccessTools.Method(typeof(SceneLoader), "LoadAreaCoroutine"), prefix: nameof(BeginArea));
+            Patch(AccessTools.Method(typeof(SceneLoader), "LoadAreaCoroutine"), postfix: nameof(BeginArea));
             Patch(AccessTools.Method(typeof(UnitSpawner), "SpawnUnit"), prefix: nameof(EnterSpawner), finalizer: nameof(ExitSpawner));
             Patch(AccessTools.Method(typeof(UnitPlaceholderEntityData), "BecomeUnit", Type.EmptyTypes), prefix: nameof(EnterPlaceholder), finalizer: nameof(ExitPlaceholder));
             Patch(AccessTools.Constructor(typeof(UnitEntityData), new[] { typeof(UnitEntityView) }), postfix: nameof(Constructed));
@@ -199,16 +216,17 @@ namespace WrathDeferredNpcViews
             Patch(AccessTools.Method(typeof(Player), "SetChapter"), prefix: nameof(ChapterChanging));
             Patch(AccessTools.Method(typeof(UnitCommand), "Init"), prefix: nameof(CommandNeeded));
             Patch(AccessTools.Method(typeof(UnitCommand), "Start"), prefix: nameof(CommandStarting));
-            Patch(AccessTools.Method(typeof(LoadingProcess), "StartLoadingProcess",
+            Patch(AccessTools.Method(typeof(LoadingProcess), "StartLoadingProcessInternal",
                 new[] { typeof(IEnumerator), typeof(Action), typeof(LoadingProcessTag), typeof(Func<IDisposable>) }), prefix: nameof(WrapLoadingProcess));
             Patch(AccessTools.Method(typeof(Game), "DisposeState"), prefix: nameof(ResetSession));
         }
 
-        internal static Type FindAfterSceneIteratorType()
+        internal static Type FindAfterSceneIteratorType() => FindIteratorType(typeof(Game), "<AfterSceneLoaderFinishedArea>");
+        private static Type FindIteratorType(Type owner, string prefix)
         {
-            foreach (Type nested in typeof(Game).GetNestedTypes(BindingFlags.Public | BindingFlags.NonPublic))
+            foreach (Type nested in owner.GetNestedTypes(BindingFlags.Public | BindingFlags.NonPublic))
             {
-                if (nested.Name.StartsWith("<AfterSceneLoaderFinishedArea>", StringComparison.Ordinal) &&
+                if (nested.Name.StartsWith(prefix, StringComparison.Ordinal) &&
                     typeof(IEnumerator).IsAssignableFrom(nested))
                     return nested;
             }
@@ -240,19 +258,36 @@ namespace WrathDeferredNpcViews
         private static bool CanDefer => enabled && session && !barrier && !settings.ProfileOnly && bypass == 0 && Loading &&
             Game.Instance?.Player != null && AreaChapterOk(Game.Instance.Player.Chapter) && !Game.Instance.Player.IsInCombat &&
             BuildModeUtility.Data?.DisableUnitOptimization != true;
-        private static string Area => Game.Instance?.CurrentlyLoadedArea?.AssetGuid.ToString();
+        internal static bool IsDrezen(BlueprintGuid? area) => RuntimeOptimizations
+            ? area == drezen : string.Equals(area?.ToString(), Policy.AreaId, StringComparison.OrdinalIgnoreCase);
         private static string Dummy => BlueprintRoot.Instance.OptimizationDummyUnit.AssetId;
 
-        public static void BeginArea(BlueprintArea area)
+        public static void BeginArea(BlueprintArea area, IEnumerator<object> __result)
         {
-            work = new WeakWorkSet<UnitEntityData>(Capacity);
-            int chapter = Game.Instance?.Player?.Chapter ?? 0;
-            session = area != null && Policy.AllowedArea(area.AssetGuid.ToString(), area.HideParty, chapter, settings.AllPeacefulAreas);
-            barrier = false; nextScan = 0; nextRetry = 0; nextBackground = 0;
-            generation++;
-            Log(session ? ("begin_session:" + (area.name ?? area.AssetGuid.ToString())) : "begin_other_area");
+            if (!enabled) return;
+            if (!RuntimeOptimizations || sceneIteratorType == null) { StartArea(area); return; }
+            // SaveManager disposes the old state after registration. Only the exact queued iterator may start a session.
+            if (session || work.MayHavePending) ResetSession();
+            if (area != null && __result?.GetType() == sceneIteratorType && !queuedAreas.TryGetValue(__result, out _))
+                queuedAreas.Add(__result, new QueuedArea { Area = area, FromSave = Game.HasInstance && Game.Instance.IsLoadingSave });
         }
-        public static void ResetSession() { session = false; barrier = true; generation++; work = new WeakWorkSet<UnitEntityData>(Capacity); }
+        private static void StartArea(BlueprintArea area, bool fromSave = false)
+        {
+            ResetSession();
+            int starting = generation;
+            try
+            {
+                int chapter = Game.Instance?.Player?.Chapter ?? 0;
+                bool allowed = area != null && Policy.AllowedArea(area.AssetGuid.ToString(), area.HideParty, chapter, settings.AllPeacefulAreas);
+                if (starting != generation || !enabled) return;
+                session = allowed;
+                restoringSave = allowed && fromSave;
+                barrier = false; nextScan = 0; nextRetry = 0; nextBackground = 0;
+                Log(session ? ("begin_session:" + (area.name ?? area.AssetGuid.ToString())) : "begin_other_area");
+            }
+            catch (Exception ex) { if (starting == generation) Fault("start_area", ex); }
+        }
+        public static void ResetSession() { session = restoringSave = false; barrier = true; generation++; work = new WeakWorkSet<UnitEntityData>(Capacity); }
 
         private static bool ContainsFaction(ReferenceArrayProxy<BlueprintFaction, BlueprintFactionReference> factions, BlueprintFaction target)
         {
@@ -299,7 +334,7 @@ namespace WrathDeferredNpcViews
             if (playerFac != null && unit.AttackFactions.Contains(playerFac)) return false;
             if (!settings.AllNonPartyNpcs && unit.AttackFactions.GetEnumerator().MoveNext()) return false;
             if (settings.AllPeacefulAreas) return unit.Get<UnitPartOptimizeWhenHidden>() != null;
-            if (!string.Equals(Area, Policy.AreaId, StringComparison.OrdinalIgnoreCase)) return false;
+            if (!IsDrezen(Game.Instance?.CurrentlyLoadedArea?.AssetGuid)) return false;
             if (settings.AllNonPartyNpcs) return true;
             if (requireExtra && !unit.IsExtra) return false;
             var part = unit.Get<UnitPartInteractions>();
@@ -333,7 +368,7 @@ namespace WrathDeferredNpcViews
                 if (!settings.AllNonPartyNpcs && (optimization == null || !(bool)sleepExtra.GetValue(optimization))) return;
                 scope.Eligible = settings.AllPeacefulAreas
                     ? optimization != null && optimization.SimplifyWhenHidden
-                    : string.Equals(Area, Policy.AreaId, StringComparison.OrdinalIgnoreCase);
+                    : IsDrezen(Game.Instance?.CurrentlyLoadedArea?.AssetGuid);
             }
             catch (Exception ex) { Fault("spawner_guard", ex); }
         }
@@ -349,7 +384,7 @@ namespace WrathDeferredNpcViews
                 if (!CanDefer || !settings.DeferPlaceholders || __instance == null) return;
                 BlueprintUnit bp = phBlueprint.GetValue(__instance) as BlueprintUnit;
                 BlueprintFaction facOverride = phFaction.GetValue(__instance) as BlueprintFaction;
-                bool isDrezen = string.Equals(Area, Policy.AreaId, StringComparison.OrdinalIgnoreCase);
+                bool isDrezen = IsDrezen(Game.Instance?.CurrentlyLoadedArea?.AssetGuid);
                 scope.Blueprint = bp;
                 scope.Eligible = Policy.EligiblePlaceholderView(
                     settings.DeferPlaceholders,
@@ -430,6 +465,7 @@ namespace WrathDeferredNpcViews
 
         private static bool ShouldRestoreOnEvaluate()
         {
+            if (!work.MayHavePending) return false;
             CutscenePlayerData active = ContextData<NamedParametersContext.ContextData>.Current?.Context?.Cutscene;
             bool inCutscene = active != null;
             bool cutsceneBlocks = inCutscene && IsCutsceneBlocking(active);
@@ -644,6 +680,12 @@ namespace WrathDeferredNpcViews
         public static void WrapLoadingProcess(ref IEnumerator process)
         {
             if (!enabled || process == null) return;
+            if (process.GetType() == sceneIteratorType && queuedAreas.TryGetValue(process, out var queued))
+            {
+                queuedAreas.Remove(process);
+                StartArea(queued.Area, queued.FromSave);
+                return;
+            }
             if (!IsAfterSceneLoaderProcess(process.GetType())) return;
             if (!session)
             {
@@ -653,8 +695,55 @@ namespace WrathDeferredNpcViews
             Log("after_scene_wrapped");
             process = FinishWithWarmup(process, generation);
         }
+        internal static string ActiveSpawner(CutscenePlayerTrackData track)
+        {
+            if (track?.IsPlaying != true) return null;
+            var command = track.Command;
+            object actor = command is CommandUnitPlayCutsceneAnimation ? animationUnit?.GetValue(command) :
+                (command as CommandSetCombatMode)?.Target;
+            return actor is UnitFromSpawner unit && actor.GetType() == typeof(UnitFromSpawner) ? unit.Spawner?.UniqueId : null;
+        }
+
+        private static Queue<string> RestoringActors()
+        {
+            var actors = new Queue<string>();
+            try
+            {
+                // Only inspect active commands. Running an evaluator here could execute another mod's script.
+                foreach (var scene in Game.Instance.State.Cutscenes)
+                {
+                    if (scene.IsFinished || scene.IsQueued || scene.Paused) continue;
+                    foreach (var gate in scene.ActivatedGates)
+                        foreach (var track in gate.StartedTracks)
+                        {
+                            var id = ActiveSpawner(track);
+                            if (!string.IsNullOrEmpty(id)) actors.Enqueue(id);
+                        }
+                }
+            }
+            catch (Exception ex) { entry?.Logger.Log("Actor prewarm skipped: " + ex.Message); }
+            return actors;
+        }
+
+        private static bool WarmActor(Queue<string> actors)
+        {
+            while (actors.Count > 0)
+            {
+                var spawnerId = actors.Dequeue();
+                var entities = EntityService.Instance;
+                if (entities == null) return false;
+                var spawner = entities.GetEntity<UnitSpawnerBase.MyData>(spawnerId);
+                var id = spawner?.SpawnedUnit.UniqueId;
+                if (string.IsNullOrEmpty(id)) continue;
+                var unit = entities.GetEntity<UnitEntityData>(id);
+                if (unit != null && work.Ready(unit, clock.Elapsed.TotalSeconds, false) && Warm(unit, "loading_actor")) return true;
+            }
+            return false;
+        }
+
         private static IEnumerator FinishWithWarmup(IEnumerator original, int startedGeneration)
         {
+            Queue<string> actors = null;
             // All party placement and camera setup have finished; warm nearby models under the loading screen.
             return WarmupSequence.Append(original, () => enabled && session && startedGeneration == generation,
                 () =>
@@ -665,17 +754,41 @@ namespace WrathDeferredNpcViews
                         double delay = BackgroundDelay(Time.unscaledDeltaTime);
                         long budgetTicks = Stopwatch.Frequency * (delay > Policy.IngameCooldownSeconds ? 5 : 12) / 1000;
                         int count = 0;
-                        bool warmedAny = false;
-                        while (count < 16 && WarmOne(true, false, out _) != Policy.WarmKind.None)
+                        if (RuntimeOptimizations && restoringSave && settings.DeferPlaceholders && work.MayHavePending)
+                            actors ??= RestoringActors();
+                        while (count < 16 && startedGeneration == generation && enabled && session)
                         {
-                            warmedAny = true;
+                            if (!(RuntimeOptimizations && actors != null && WarmActor(actors)) &&
+                                WarmOne(true, false, true, out _) == Policy.WarmKind.None) break;
                             count++;
                             if (Stopwatch.GetTimestamp() - startTicks >= budgetTicks) break;
                         }
-                        return warmedAny;
+                        return count > 0;
                     }
                     catch (Exception ex) { Fault("loading_warmup", ex); return false; }
                 }, () => Log("loading_warmup_finished"));
+        }
+
+        internal static Func<int> BindRequestCount(MethodInfo getInstance, PropertyInfo requests)
+        {
+            if (getInstance == null || requests?.PropertyType != typeof(int)) return null;
+            try
+            {
+                return (Func<int>)typeof(Main).GetMethod(nameof(CreateReader), BindingFlags.NonPublic | BindingFlags.Static)
+                    .MakeGenericMethod(getInstance.ReturnType).Invoke(null, new object[] { getInstance, requests.GetGetMethod() });
+            }
+            catch { return null; }
+        }
+
+        private static Func<int> CreateReader<T>(MethodInfo getInstance, MethodInfo getter) where T : class
+        {
+            var resolve = (Func<T>)getInstance.CreateDelegate(typeof(Func<T>));
+            var count = (Func<T, int>)getter.CreateDelegate(typeof(Func<T, int>));
+            return () =>
+            {
+                var service = resolve();
+                return service == null ? 0 : count(service);
+            };
         }
 
         private static void GetPendingAtlasCounts(out int atlasPending, out int dxtPending)
@@ -686,7 +799,8 @@ namespace WrathDeferredNpcViews
             {
                 CharacterAtlasService atlas = Services.GetInstance<CharacterAtlasService>();
                 atlasPending = atlas?.RequestsCount ?? 0;
-                if (dxtGetInstance != null && dxtRequestsProp != null)
+                if (RuntimeOptimizations && dxtCount != null) dxtPending = dxtCount();
+                else if (dxtGetInstance != null && dxtRequestsProp != null)
                 {
                     object dxt = dxtGetInstance.Invoke(null, null);
                     if (dxt != null && dxtRequestsProp.GetValue(dxt) is int count) dxtPending = count;
@@ -695,18 +809,23 @@ namespace WrathDeferredNpcViews
             catch { }
         }
 
-        private static Policy.WarmKind WarmOne(bool allowOffscreen, bool allowDistant, out bool skippedOffscreen)
+        internal static bool CanWarm(Policy.WarmKind kind, bool loading) =>
+            loading || kind != Policy.WarmKind.OffscreenPrewarm || BackgroundAvailable?.Invoke() != false;
+
+        private static Policy.WarmKind WarmOne(bool allowOffscreen, bool allowDistant, bool loading, out bool skippedOffscreen)
         {
             skippedOffscreen = false;
-            if (!work.MayHavePending) return Policy.WarmKind.None;
-            try { return ScanAndWarm(allowOffscreen, allowDistant, out skippedOffscreen); }
-            finally { scanBuffer.Clear(); }
+            if (!work.MayHavePending || scanBuffer.Count != 0) return Policy.WarmKind.None;
+            try { return ScanAndWarm(allowOffscreen, allowDistant, loading, out skippedOffscreen); }
+            finally { scanBuffer.Clear(); scanStates.Clear(); }
         }
 
-        private static Policy.WarmKind ScanAndWarm(bool allowOffscreen, bool allowDistant, out bool skippedOffscreen)
+        private static Policy.WarmKind ScanAndWarm(bool allowOffscreen, bool allowDistant, bool loading, out bool skippedOffscreen)
         {
             skippedOffscreen = false;
-            work.Snapshot(scanBuffer);
+            var current = work;
+            bool optimized = RuntimeOptimizations;
+            current.Snapshot(scanBuffer, optimized ? scanStates : null);
             if (scanBuffer.Count == 0) return Policy.WarmKind.None;
             var camera = Game.Instance.UI?.GetCameraRig()?.Camera;
             CollectAnchors(anchors);
@@ -715,19 +834,23 @@ namespace WrathDeferredNpcViews
             UnitEntityData distant = null;
             Policy.WarmKind chosenKind = Policy.WarmKind.None;
             double best = double.PositiveInfinity;
-            foreach (var unit in scanBuffer)
+            for (int i = 0; i < scanBuffer.Count; i++)
             {
+                if (current != work) return Policy.WarmKind.None;
+                var unit = scanBuffer[i];
                 if (unit.IsDisposed || unit.Destroyed || unit.DestroyMark)
                 { work.Complete(unit); continue; }
                 if (unit.View == null) continue;
                 if (!unit.View.IsOptimizationDummy) { work.Complete(unit); continue; }
-                if (!work.Ready(unit, now, false)) { RetrySkips++; continue; }
+                if (!(optimized ? scanStates[i].Ready(now, false) : work.Ready(unit, now, false))) { RetrySkips++; continue; }
                 if (anchors.Count == 0 || camera == null || !Safe(unit))
                     return Warm(unit, "state_changed") ? Policy.WarmKind.Urgent : Policy.WarmKind.None;
                 var position = unit.Position;
                 double distance = DistanceSquared(anchors, position);
                 if (double.IsNaN(distance) || double.IsInfinity(distance))
                     return Warm(unit, "invalid_distance") ? Policy.WarmKind.Urgent : Policy.WarmKind.None;
+                // Only an urgent restore can outrank the first viewport hit. Always recheck safety and distance above.
+                if (optimized && chosenKind == Policy.WarmKind.Viewport) continue;
                 var point = camera.WorldToViewportPoint(position + Vector3.up);
                 bool inCamera = InCamera(point);
                 bool inViewport = point.z > 0 && point.x >= -0.05 && point.x <= 1.05 && point.y >= -0.05 && point.y <= 1.05;
@@ -749,12 +872,21 @@ namespace WrathDeferredNpcViews
                 }
                 else if (allowDistant && distant == null) distant = unit;
             }
-            if (chosen == null && distant != null && Warm(distant, "combat_budget"))
+            if (current != work || (chosen == null && distant == null)) return Policy.WarmKind.None;
+            bool combatBudget = chosen == null;
+            if (combatBudget) chosenKind = Policy.WarmKind.OffscreenPrewarm;
+            if (!CanWarm(chosenKind, loading))
             {
-                BudgetedViews++;
-                return Policy.WarmKind.OffscreenPrewarm;
+                skippedOffscreen = true;
+                return Policy.WarmKind.None;
             }
-            return (chosen != null && Warm(chosen, "proximity")) ? chosenKind : Policy.WarmKind.None;
+            var report = !loading && chosenKind == Policy.WarmKind.OffscreenPrewarm ? BackgroundSpent : null;
+            long start = report != null ? Stopwatch.GetTimestamp() : 0;
+            bool success = combatBudget ? Warm(distant, "combat_budget") : Warm(chosen, "proximity");
+            report?.Invoke((Stopwatch.GetTimestamp() - start) * 1000.0 / Stopwatch.Frequency);
+            if (!success) return Policy.WarmKind.None;
+            if (combatBudget) BudgetedViews++;
+            return chosenKind;
         }
 
         internal static void Update(UnityModManager.ModEntry _, float dt)
@@ -768,10 +900,11 @@ namespace WrathDeferredNpcViews
                 // Initial loading keeps distant views deferred. Scripts above have synchronous escape paths.
                 if (!work.MayHavePending || now < nextScan || now < nextRetry || Loading) return;
                 float frameDt = Time.unscaledDeltaTime > 0f ? Time.unscaledDeltaTime : dt;
-                GetPendingAtlasCounts(out int atlasPending, out int dxtPending);
+                int atlasPending = 0, dxtPending = 0;
+                if (!RuntimeOptimizations || now >= nextBackground) GetPendingAtlasCounts(out atlasPending, out dxtPending);
                 bool backpressure = now < nextBackground || Policy.ShouldDeferNonUrgentWarm(frameDt, atlasPending, dxtPending);
                 bool allowDistant = barrier && now >= nextBackground && atlasPending <= 0 && dxtPending <= 0;
-                Policy.WarmKind warmedKind = WarmOne(!backpressure, allowDistant, out bool skippedOffscreen);
+                Policy.WarmKind warmedKind = WarmOne(!backpressure, allowDistant, false, out bool skippedOffscreen);
                 nextScan = now + Policy.NextIngameScanDelay(warmedKind, skippedOffscreen, frameDt);
                 if (warmedKind == Policy.WarmKind.OffscreenPrewarm) nextBackground = now + BackgroundDelay(frameDt);
             }
@@ -782,6 +915,7 @@ namespace WrathDeferredNpcViews
             if (value) { enabled = true; Log("enabled_next_load"); return true; }
             barrier = true;
             if (!Flush("disable")) return false;
+            queuedAreas = new ConditionalWeakTable<IEnumerator, QueuedArea>();
             enabled = false; Log("disabled"); return true;
         }
         internal static bool Unload(UnityModManager.ModEntry e)
@@ -790,6 +924,7 @@ namespace WrathDeferredNpcViews
             afterSceneIteratorType = null;
             dxtGetInstance = null;
             dxtRequestsProp = null;
+            dxtCount = null;
             harmony.UnpatchAll(patchOwner); csv?.Dispose(); return true;
         }
         private static bool DetectChinese()
@@ -914,7 +1049,8 @@ namespace WrathDeferredNpcViews
                 csv?.Row(clock.Elapsed.TotalSeconds, reason, work.PendingCount, deferred, warmed, failed, capacitySkips,
                     createCalls, createTicks * 1000.0 / Stopwatch.Frequency, spawnCalls, spawnTicks * 1000.0 / Stopwatch.Frequency,
                     settings?.ProfileOnly ?? true, barrier);
-                if (reason == "snapshot" || reason.StartsWith("begin_") || reason.StartsWith("failure_") || reason == "disabled") csv?.Flush();
+                if (reason == "snapshot" || reason == "loading_warmup_finished" || reason.StartsWith("begin_") ||
+                    reason.StartsWith("failure_") || reason == "disabled") csv?.Flush();
             }
             catch { try { csv?.Dispose(); } catch { } csv = null; }
         }

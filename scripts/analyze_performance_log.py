@@ -118,6 +118,9 @@ def aggregate_frames_by_bucket(frames_records):
                 "long_with_gc": 0,
                 "gc0_delta": 0,
                 "mono_heap_peak_mb": 0.0,
+                "alloc_samples": 0,
+                "alloc_bytes": 0,
+                "alloc_peak_bytes": 0,
             },
         )
         fr = int(row.get("frames") or 0)
@@ -138,6 +141,12 @@ def aggregate_frames_by_bucket(frames_records):
         entry["long_with_gc"] += int(row.get("long_with_gc") or 0)
         entry["gc0_delta"] += int(row.get("gc0_delta") or 0)
         entry["mono_heap_peak_mb"] = max(entry["mono_heap_peak_mb"], float(row.get("mono_heap_mb") or 0.0))
+        samples, total, peak = (row.get(k) for k in ("alloc_samples", "alloc_bytes", "alloc_peak_bytes"))
+        if (all(type(n) is int and measured(n) for n in (samples, total, peak))
+                and 0 < samples <= fr and peak <= total <= samples * peak):
+            entry["alloc_samples"] += samples
+            entry["alloc_bytes"] += total
+            entry["alloc_peak_bytes"] = max(entry["alloc_peak_bytes"], peak)
 
     summary = {}
     for b, entry in buckets.items():
@@ -165,6 +174,9 @@ def aggregate_frames_by_bucket(frames_records):
             "gc0_delta": entry["gc0_delta"],
             "gc0_per_min": (entry["gc0_delta"] / mins) if mins > 0 else 0.0,
             "mono_heap_peak_mb": entry["mono_heap_peak_mb"],
+            "alloc_samples": entry["alloc_samples"],
+            "alloc_bytes": entry["alloc_bytes"] if entry["alloc_samples"] else None,
+            "alloc_peak_bytes": entry["alloc_peak_bytes"] if entry["alloc_samples"] else None,
         }
     return summary
 
@@ -175,6 +187,7 @@ def frame_table(frames):
         "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     groups = {"全程": frames}
+    allocations = []
     segments = defaultdict(list)
     for row in frames:
         segments[row.get("segment", 1)].append(row)
@@ -190,7 +203,16 @@ def frame_table(frames):
                 f"{s['over50_per_min']:.2f} | {s['over100_per_min']:.2f} | {s['over250_per_min']:.2f} | "
                 f"{s['ms_in_over50_per_min']:.1f} | {s['long_with_gc']} | {s['gc0_per_min']:.2f} | {s['mono_heap_peak_mb']:.1f} |"
             )
+            samples = s["alloc_samples"]
+            mean = f"{s['alloc_bytes'] / samples:.1f}" if samples else "—"
+            allocations.append(f"| {name} {cell(bucket)} | {samples}/{s['frames']} | {cell(s['alloc_bytes'])} | "
+                               f"{mean} | {cell(s['alloc_peak_bytes'])} |")
     out.extend(["", "分位数按 1 ms 直方图合并估算，≥1000 ms 的区间使用最慢帧。旧日志或缺失直方图的分段只显示窗口 P99 最大值。", ""])
+    if any("alloc_samples" in r for r in frames):
+        out.extend(["### 每帧托管分配（GC Allocated In Frame）", "",
+                    "仅汇总 Unity 计数器的有效样本，缺测显示「—」。分配量反映新分配的字节数，内存占用见内存快照。", "",
+                    "| 分段 | 有效样本/帧数 | 样本合计 B | 每样本均值 B | 峰值 B |",
+                    "|---|---:|---:|---:|---:|", *allocations, ""])
     return out
 
 
@@ -204,6 +226,96 @@ def cell(value):
     return " ".join(str(value).splitlines()).replace("|", r"\|")
 
 
+def switch(value):
+    return "开" if value is True else "关" if value is False else "—"
+
+
+def clock_ms(value):
+    return f"{value:.3f}" if measured(value) else "—"
+
+
+def runtime_tables(records):
+    out, settings, windows = [], [], []
+    costs = {"controller": defaultdict(dict), "timing": defaultdict(dict)}
+    for row in records:
+        kind = row["k"]
+        if kind == "dispatch":
+            state = row.get("available")
+            status = "可用" if state is True else "不可用" if state is False else "状态未知"
+            missing = f"。缺失项有 {cell(row['missing'])}" if row.get("missing") else ""
+            out.append(f"- 控制器计时{status}{missing}。")
+        segment = row.get("segment", 1)
+        if type(segment) is not int or segment < 1:
+            continue
+        if kind in ("session", "segment") and ("runtime_optimizations" in row or "shared_budget" in row):
+            settings.append(f"| {segment} | {switch(row.get('runtime_optimizations'))} | "
+                            f"{switch(row.get('shared_budget'))} | {switch(row.get('skeleton_requested'))} |")
+        if kind == "main_thread" and measured(row.get("seconds")) and row["seconds"] > 0:
+            cycles = row.get("cpu_cycles")
+            cycles = cycles if type(cycles) is int and measured(cycles) else "—"
+            windows.append(f"| {cell(row.get('t'))} | {segment} | {row['seconds']:.3f} | "
+                           f"{clock_ms(row.get('cpu_ms'))} | {cycles} | {switch(row.get('dispatcher'))} |")
+        if kind not in costs:
+            continue
+        if kind == "timing" and "segment" not in row:
+            segment = 0
+        name = row.get("method" if kind == "timing" else "type")
+        calls, errors = row.get("calls"), row.get("exceptions", 0)
+        total, peak = row.get("total_ms"), row.get("max_ms")
+        if not (isinstance(name, str) and name.strip() and type(calls) is int and 0 < calls < 2**63
+                and type(errors) is int and 0 <= errors <= calls and measured(total) and measured(peak) and peak <= total):
+            continue
+        entry = costs[kind][segment].setdefault(name, {"calls": 0, "total": 0.0, "max": 0.0, "errors": 0})
+        entry["calls"] += calls
+        entry["total"] += total
+        entry["max"] = max(entry["max"], peak)
+        entry["errors"] += errors
+
+    if out:
+        out.append("")
+    if settings:
+        out.extend(["| 分段 | 运行时优化 | 共享帧预算 | 骨骼复用开关 |", "|---:|---|---|---|", *settings, ""])
+    snapshots = [r for r in records if r["k"] == "memory" and "class_queries" in r]
+    if snapshots:
+        last = snapshots[-1]
+        pressure = [r["system_low"] for r in snapshots if type(r.get("system_low")) is bool]
+        headroom = []
+        for key, title in (("free_physical_mb", "最低可用物理内存"), ("free_commit_mb", "最低可用提交余量")):
+            values = [r[key] for r in snapshots if type(r.get(key)) is int and measured(r[key])]
+            if values:
+                headroom.append(f"{title} {min(values)} MiB")
+
+        def count(key):
+            value = last.get(key)
+            return str(value) if type(value) is int and measured(value) else "—"
+
+        values = [count(k) for k in ("class_queries", "buff_queries", "offensive_queries", "surprise_queries")]
+        values += [switch(last.get("skeleton_reuse")), count("skeleton_hits"), count("budget_batches"),
+                   count("budget_skips"), clock_ms(last.get("budget_ms")), count("frustum_hits"), count("fact_queries")]
+        out.extend(["### 优化命中与后台工作（末次快照）", "",
+                    "查询和骨骼命中从模块载入起累计，预算从上次配置起累计。命中次数不能换算为实际节省的字节或时间。",
+                    "，".join([f"系统内存紧张的采样数为 {sum(pressure)}/{len(pressure)}", *headroom]) + "。", "",
+                    "| 职业 | 增益 | 攻击指令 | 突袭指令 | 骨骼复用启用 | 骨骼命中 | 后台批次 | 推迟次数 | 后台 ms | 视锥复用 | 效果查询 |",
+                    "|---:|---:|---:|---:|---|---:|---:|---:|---:|---:|---:|", "| " + " | ".join(values) + " |", ""])
+    if windows:
+        out.extend(["### 主线程 CPU 时间（main_thread）", "",
+                    "每行对应一个采样窗口。主线程的 CPU 时间与控制器调用的经过时间分别计量，缺测显示「—」。", "",
+                    "| 窗口结束秒 | 段 | 窗口秒 | 主线程 CPU ms | 主线程 CPU 周期 | 控制器计时 |",
+                    "|---:|---:|---:|---:|---:|---|", *windows, ""])
+    for kind, title, limit in (("controller", "控制器", 10), ("timing", "方法", 30)):
+        if not costs[kind]:
+            continue
+        out.extend([f"### {title}耗时（{kind}，每段累计前 {limit}）", "",
+                    f"| 段 | {title} | 次数 | 合计 ms | 单次最大 ms | 异常 | 单次平均 ms |",
+                    "|---:|---|---:|---:|---:|---:|---:|"])
+        for segment, group in sorted(costs[kind].items()):
+            for name, entry in sorted(group.items(), key=lambda item: -item[1]["total"])[:limit]:
+                out.append(f"| {segment or '未分段'} | {cell(name)} | {entry['calls']} | {entry['total']:.3f} | "
+                           f"{entry['max']:.3f} | {entry['errors']} | {entry['total'] / entry['calls']:.3f} |")
+        out.append("")
+    return out
+
+
 def stall_table(stalls):
     valid = [s for s in stalls if measured(s.get("ms")) and s["ms"] >= 100]
     if not valid:
@@ -212,12 +324,20 @@ def stall_table(stalls):
            f"记录到 {len(valid)} 帧耗时至少 100 ms。按耗时列出最慢的 20 帧，事件同时发生不能证明因果关系。", "",
            "| 秒 | 段 | 场景 | 帧时 ms | 区域 | 加载阶段 | GC0 | 恢复视图 | 补等级 | UI 更新 | 最慢调用 | 耗时 ms |",
            "|---:|---:|---|---:|---|---|---:|---:|---:|---:|---|---:|"]
+    detail = any("alloc_bytes" in row or "controller" in row for row in valid)
+    if detail:
+        out[-2] += " 分配 B | 最慢控制器 | 单次 ms | 控制器合计 ms |"
+        out[-1] += "---:|---|---:|---:|"
     for row in sorted(valid, key=lambda s: -s["ms"])[:20]:
         peak = row.get("peak")
         elapsed = fmt_ms(row["peak_ms"]) if peak and measured(row.get("peak_ms")) else None
         fields = [row.get("t"), row.get("segment"), cell(row.get("bucket")).lower(), fmt_ms(row["ms"]),
                   row.get("area"), row.get("stage"), row.get("gc0_delta"), row.get("views"), row.get("levels"),
                   row.get("ui_updates"), peak, elapsed]
+        if detail:
+            allocated, controller = row.get("alloc_bytes"), row.get("controller")
+            fields.extend([allocated if type(allocated) is int and measured(allocated) else None, controller,
+                           clock_ms(row.get("controller_ms")) if controller else None, clock_ms(row.get("controllers_ms"))])
         out.append("| " + " | ".join(map(cell, fields)) + " |")
     return out + [""]
 
@@ -277,6 +397,21 @@ def mod_tables(records):
     return out
 
 
+def active_mods(row):
+    if row.get("complete") is not True:
+        return None
+    groups = []
+    for key in ("umm", "owlcat"):
+        raw = row.get(key)
+        if not isinstance(raw, str):
+            return None
+        mods = tuple(item.strip() for item in raw.split(";")) if raw else ()
+        if any("@" not in item or not all(item.rsplit("@", 1)) for item in mods):
+            return None
+        groups.append(mods)
+    return groups
+
+
 def summarize(path: Path, records, bad_lines) -> list[str]:
     out = []
     sessions = [r for r in records if r.get("k") == "session"]
@@ -309,6 +444,8 @@ def summarize(path: Path, records, bad_lines) -> list[str]:
             out.append("- 轻量诊断已开启，未采集逐方法、法术书和反射探针计时。")
         if "mod_timings" in session:
             out.append(f"- 开始诊断时 Mod 耗时统计{'已开启' if session['mod_timings'] else '已关闭'}。")
+        if type(session.get("main_thread")) is bool:
+            out.append(f"- 主线程诊断{'已开启' if session['main_thread'] else '已关闭'}。")
         out.append(f"- 版本：PerformanceImprove {session.get('version')}；游戏 {session.get('game_version')}；Unity {session.get('unity_version')}")
         out.append(f"- 系统：{session.get('os')}；CPU {session.get('cpu_count')} 核；内存 {session.get('system_memory_mb')} MB")
         out.append(f"- Assembly-CSharp SHA256：`{session.get('assembly_sha256')}`")
@@ -322,6 +459,14 @@ def summarize(path: Path, records, bad_lines) -> list[str]:
         mods = [m.strip() for m in str(session.get("mods") or "").split(";") if m.strip()]
         enabled = [m for m in mods if not m.endswith("(off)")]
         out.append(f"- 已装 Mod：{len(enabled)} 启用 / {len(mods)} 个（启用：{'; '.join(enabled[:10])}）")
+    for row in (r for r in records if r.get("k") == "mod_set"):
+        active = active_mods(row)
+        if active is None:
+            out.append("- 实际模组清单不完整，无法确认对照环境。")
+        else:
+            umm, owlcat = active
+            out.append(f"- UMM 实际激活 {len(umm)} 个，Owlcat 已应用 {len(owlcat)} 个。"
+                       + (f" 原生模组包括 {cell('、'.join(owlcat))}。" if owlcat else ""))
     for probe in probes[:1]:
         missing = str(probe.get("missing") or "").strip()
         out.append(f"- 探针：缺失 {probe.get('count')} 项" + (f"（{missing[:300]}）" if missing else "（全部挂载成功）"))
@@ -329,6 +474,7 @@ def summarize(path: Path, records, bad_lines) -> list[str]:
         out.append(f"- 警告：{bad_lines} 行无法解析（写入中断或文件被截断）")
     out.append("")
 
+    out.extend(runtime_tables(records))
     if frames:
         out.append("### 帧时间与卡顿（frames）")
         out.append("")
@@ -393,24 +539,6 @@ def summarize(path: Path, records, bad_lines) -> list[str]:
                        f"{fmt_ms(float(copy.get('add_known_ms') or 0))} | {copy.get('area')} |")
         out.append("")
 
-    if timings:
-        grouped = {}
-        for row in timings:
-            key = str(row.get("method"))
-            entry = grouped.setdefault(key, {"calls": 0, "total": 0.0, "max": 0.0, "exceptions": 0})
-            entry["calls"] += int(row.get("calls") or 0)
-            entry["total"] += float(row.get("total_ms") or 0)
-            entry["max"] = max(entry["max"], float(row.get("max_ms") or 0))
-            entry["exceptions"] += int(row.get("exceptions") or 0)
-        ranked = sorted(grouped.items(), key=lambda kv: -kv[1]["total"])[:30]
-        out.append("### 方法耗时（前 30）")
-        out.append("")
-        out.append("| 方法 | 次数 | 合计 ms | 单次最大 ms | 异常 |")
-        out.append("|---|---:|---:|---:|---:|")
-        for name, entry in ranked:
-            out.append(f"| `{name}` | {entry['calls']} | {fmt_ms(entry['total'])} | {fmt_ms(entry['max'])} | {entry['exceptions']}")
-        out.append("")
-
     if loadings:
         stages = defaultdict(lambda: {"calls": 0, "total": 0.0, "max": 0.0})
         for row in loadings:
@@ -446,7 +574,8 @@ def summarize(path: Path, records, bad_lines) -> list[str]:
 
         out.extend(visit_table(memories))
 
-    if not any((copies, timings, loadings, frames, probe_bakes, stalls, mods_report, memories)):
+    if not any((copies, timings, loadings, frames, probe_bakes, stalls, mods_report, memories)) and not any(
+            r["k"] in ("controller", "main_thread") for r in records):
         out.append("- 没有计时记录：确认诊断开关是打开的，并且这次会话确实做过升级/开卡/进城/跑图操作。")
     return out
 
@@ -464,6 +593,12 @@ def build_ab_comparison(parsed_logs, incomplete=False) -> list[str]:
             issues.append(f"{path.name} 需要以唯一的 session 记录开头，实际有 {len(sessions)} 条")
             continue
         session = sessions[0]
+        inventories = [active_mods(r) for r in records if r.get("k") == "mod_set"]
+        active = inventories[0] if inventories else None
+        if inventories and (len(inventories) != 1 or active is None):
+            issues.append(f"{path.name} 的实际模组清单不完整或重复")
+        if profile.setdefault("mod_set", active) != active:
+            issues.append(f"{path.name} 的实际模组、版本或加载顺序与其他会话不同")
         for key in ("version", "game_version", "unity_version", "assembly_sha256", "mods",
                     "lightweight", "sample_seconds", "skip_known_readd"):
             value = session.get(key)
@@ -483,12 +618,23 @@ def build_ab_comparison(parsed_logs, incomplete=False) -> list[str]:
             if profile.setdefault(key, value) != value:
                 issues.append(f"{path.name} 的 `{key}` 与其他会话不一致")
 
-        # Old sessions predate the optional UMM timer. Compare them with each other as before.
-        ranked = session.get("mod_timings")
-        if ("mod_timings" in session and type(ranked) is not bool) or profile.setdefault("mod_timings", ranked) is not ranked:
-            issues.append(f"{path.name} 的 Mod 耗时统计状态无效或与其他会话不同")
-        if any(r.get("k") == "segment" and r.get("mod_timings") is not ranked for r in records):
-            issues.append(f"{path.name} 的分段与会话 Mod 耗时统计状态不一致")
+        # Compare legacy sessions with each other, never treat a missing setting as a known off switch.
+        for key in ("mod_timings", "runtime_optimizations", "shared_budget", "skeleton_requested", "main_thread"):
+            value = session.get(key)
+            if (key in session and type(value) is not bool) or profile.setdefault(key, value) is not value:
+                issues.append(f"{path.name} 的 `{key}` 无效或与其他会话不同")
+            if any(r["k"] == "segment" and (key != "main_thread" or key in r)
+                   and r.get(key) is not value for r in records):
+                issues.append(f"{path.name} 的分段与会话 `{key}` 设置不一致")
+        dispatch = [r.get("available") for r in records if r["k"] == "dispatch"]
+        dispatch.extend(r.get("dispatcher") for r in records if r["k"] == "main_thread")
+        available = dispatch[0] if dispatch else None
+        if (any(type(v) is not bool or v is not available for v in dispatch)
+                or profile.setdefault("dispatch", available) is not available):
+            issues.append(f"{path.name} 的控制器计时状态无效或与其他会话不同")
+        if any(r.get("skeleton_reuse") is not session.get("skeleton_requested")
+               for r in records if r["k"] == "memory" and "skeleton_reuse" in r):
+            issues.append(f"{path.name} 的骨骼复用实际状态与会话开关不同")
         inc, ns = session.get("gc_incremental"), session.get("gc_slice_ns")
         if type(inc) is not bool or type(ns) is not int or ns < 0 or (inc and ns == 0):
             issues.append(f"{path.name} 的 GC 状态或切片无效")
@@ -636,6 +782,52 @@ def run_selftest() -> int:
     assert "| Sample | 105.0 |" in report and report.index("| Other |") < report.index("| Sample | 7 |")
     assert "没有计时记录" not in report and "卡顿明细" not in off_report
 
+    flags = dict(main_thread=True, runtime_optimizations=True, shared_budget=False, skeleton_requested=False)
+    segment = dict(k="segment", segment=2, runtime_optimizations=False, shared_budget=True, skip_known_readd=False)
+    window = dict(fast, k="frames", segment=1, seconds=10, alloc_samples=3, alloc_bytes=300, alloc_peak_bytes=200)
+    missing = dict(window, segment=2, alloc_samples=0, alloc_bytes=None, alloc_peak_bytes=None)
+    dispatch = dict(k="dispatch", available=True, missing="")
+    cpu = dict(k="main_thread", segment=2, seconds=1.5, cpu_ms=600, dispatcher=True)
+    tick = dict(k="controller", segment=1, type="Tracker|A", calls=2, total_ms=12, max_ms=9, exceptions=0)
+    rows = [dict(off_recs[0], **flags), dispatch, window, dict(window, alloc_samples=1, alloc_bytes=0, alloc_peak_bytes=0),
+            segment, missing, dict(missing, alloc_samples="bad"), dict(missing, alloc_samples=1, alloc_bytes=1, alloc_peak_bytes=5),
+            dict(events[0], alloc_bytes=4200, controller="Slow|UI", controller_ms=51, controllers_ms=80),
+            dict(cpu, cpu_cycles=42001345), dict(cpu, cpu_ms=None), dict(cpu, seconds="bad"), dict(cpu, segment=[]),
+            tick, dict(tick, calls=3, exceptions=1), dict(tick, segment=2), dict(tick, calls=True),
+            dict(tick, total_ms=float("inf")), dict(tick, type=[]), dict(tick, segment=[])]
+    rows.extend(dict(tick, type=f"row_{i}", total_ms=i, max_ms=i) for i in range(12))
+    details = "\n".join(summarize(Path("runtime.jsonl"), rows, 0))
+    assert "主线程诊断已开启" in details and "控制器计时可用" in details
+    assert "| 1 | 开 | 关 |" in details and "| 2 | 关 | 开 |" in details
+    counters = dict(k="memory", class_queries=770, buff_queries=4, offensive_queries=1, surprise_queries=0, frustum_hits=214, fact_queries=9651,
+                    system_low=True, skeleton_reuse=False, skeleton_hits=2, budget_batches=3, budget_skips=8, budget_ms=1.7)
+    summary = "\n".join(runtime_tables([dict(off_recs[0], **flags), dict(counters, class_queries=2, system_low=False), counters]))
+    assert "| 1 | 开 | 关 | 关 |" in summary and "| 770 | 4 | 1 | 0 | 关 | 2 | 3 | 8 | 1.700 |" in summary
+    assert "1/2" in summary and "视锥" in summary and "| 214 | 9651 |" in summary
+    minima = "\n".join(runtime_tables([dict(counters, free_physical_mb=1400, free_commit_mb=2048),
+                                      dict(counters, free_physical_mb=1999, free_commit_mb=0),
+                                      dict(counters, system_low=None, free_physical_mb=-5, free_commit_mb=None)]))
+    assert "最低可用物理内存 1400 MiB" in minima and "最低可用提交余量 0 MiB" in minima and "2/2" in minima
+    broken = "\n".join(runtime_tables([dict(counters, class_queries=True, buff_queries=-1, budget_ms=math.nan)]))
+    assert "| — | — | 1 | 0 | 关 | 2 | 3 | 8 | — |" in broken
+    assert "GC Allocated In Frame" in details and "| 第 1 段 ingame | 4/1980 | 300 | 75.0 | 200 |" in details
+    assert "| 第 2 段 ingame | 0/2970 | — | — | — |" in details
+    assert r"| 4200 | Slow\|UI | 51.000 | 80.000 |" in details
+    assert r"| 1 | Tracker\|A | 5 | 24.000 | 9.000 | 1 |" in details
+    assert r"| 2 | Tracker\|A | 2 | 12.000 | 9.000 | 0 |" in details
+    timing = dict(k="timing", method="Game.Tick/0", calls=2, total_ms=12, max_ms=9, exceptions=0)
+    times = "\n".join(runtime_tables([timing, dict(timing, segment=2), dict(timing, segment=2, total_ms=18),
+                                      dict(timing, segment=3, total_ms=10), dict(timing, segment=3, total_ms="invalid")]))
+    assert "| 未分段 | Game.Tick/0 | 2 | 12.000 | 9.000 | 0 | 6.000 |" in times
+    assert "| 2 | Game.Tick/0 | 4 | 30.000 | 9.000 | 0 | 7.500 |" in times
+    assert "| 3 | Game.Tick/0 | 2 | 10.000 | 9.000 | 0 | 5.000 |" in times
+    assert details.count("| row_") == 9 and details.index("| row_11 |") < details.index("| row_3 |")
+    assert "| 2 | 1.500 | 600.000 | 42001345 | 开 |" in details and "| 2 | 1.500 | — | — | 开 |" in details
+    assert "\n".join(runtime_tables([dict(cpu, cpu_cycles=x) for x in (-1, True, 2**65, "42", 1.25)])).count("600.000 | — | 开 |") == 5
+    disabled = "\n".join(summarize(Path("missing.jsonl"), [dict(dispatch, available=False, missing="unsupported")], 0))
+    assert "控制器计时不可用" in disabled and "unsupported" in disabled
+    assert "GC Allocated In Frame" not in off_report and "控制器计时" not in off_report
+
     def compare(*logs):
         return "\n".join(build_ab_comparison([(Path(f"{i}.jsonl"), rows) for i, rows in enumerate(logs)]))
 
@@ -656,6 +848,30 @@ def run_selftest() -> int:
     assert compare(ranked_off, ranked_on).count("PASS") == 3
     rejected(ranked_off, [dict(on_recs[0], mod_timings=False), on_recs[1]])
     rejected(ranked_off, ranked_on + [{"k": "segment", "skip_known_readd": False, "mod_timings": False}])
+    runtime_off = [dict(off_recs[0], **flags), dispatch, off_recs[1]]
+    runtime_on = [dict(on_recs[0], **flags), dispatch, on_recs[1]]
+    matched_segment = dict(segment, runtime_optimizations=True, shared_budget=False, skeleton_requested=False)
+    assert compare(runtime_off, runtime_on + [matched_segment]).count("PASS") == 3
+    rejected(runtime_off, on_recs)
+    rejected(runtime_off, [runtime_on[0], dict(dispatch, available=False), runtime_on[2]])
+    rejected(runtime_off, runtime_on + [dict(cpu, dispatcher=False)])
+    rejected(runtime_off, runtime_on + [dict(counters, skeleton_reuse=True)])
+    mods = dict(k="mod_set", complete=True, umm="Alpha@1; Beta@2", owlcat="Sample|Data@3")
+    assert compare(runtime_off + [mods], runtime_on + [mods]).count("PASS") == 3
+    applied = "\n".join(summarize(Path("mods.jsonl"), runtime_off + [mods], 0))
+    assert "UMM 实际激活 2" in applied and r"Owlcat 已应用 1" in applied and r"Sample\|Data@3" in applied
+    for variant in ([], [mods, mods], [dict(mods, umm="Beta@2; Alpha@1")], [dict(mods, owlcat="Sample|Data@4")],
+                    [dict(mods, complete=False)], [dict(mods, complete=1)], [dict(mods, owlcat=None)]):
+        rejected(runtime_off + [mods], runtime_on + variant)
+    empty = dict(mods, owlcat="")
+    assert compare(runtime_off + [empty], runtime_on + [empty]).count("PASS") == 3
+    assert active_mods(dict(empty, umm="")) == [(), ()]
+    assert active_mods(dict(empty, owlcat="MissingVersion@")) is None
+    rejected(runtime_off + [dict(mods, complete=False)], runtime_on + [dict(mods, complete=False)])
+    for key, value in flags.items():
+        for bad in (not value, int(value), None):
+            rejected(runtime_off, [dict(runtime_on[0], **{key: bad}), *runtime_on[1:]])
+        rejected(runtime_off, runtime_on + [dict(matched_segment, **{key: not value})])
     split_events = "\n".join(summarize(Path("events.jsonl"), off_recs + events + on_recs + [runtime, visit], 0))
     assert "| Sample | 3 | 12.0 |" in split_events and split_events.count("城门 | 30 | — |") == 2
     for key, value in (("version", "0.7.0"), ("game_version", "other"), ("unity_version", "other"),

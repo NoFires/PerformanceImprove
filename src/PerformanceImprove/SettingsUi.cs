@@ -54,7 +54,7 @@ namespace PerformanceImprove
             GUILayout.Space(4f);
             DrawNpcSection(config, features, zh, syncLoadSlot);
             GUILayout.Space(4f);
-            DrawRuntimeSection(config, features, zh, syncLoadSlot);
+            DrawRuntimeSection(config, features, diagnostics, zh, syncLoadSlot);
             GUILayout.Space(4f);
             DrawAdvancedSection(config, features, diagnostics, zh, syncLoadSlot);
             DrawErrorsSection(features, zh);
@@ -68,6 +68,22 @@ namespace PerformanceImprove
             if (expandFrames)
             {
                 GUILayout.Label(L10n.Get("frames.help", zh), hintStyle);
+                var controllers = diagnostics.Controllers;
+                if (controllers != null && controllers.Interval > 0)
+                {
+                    string cpu = controllers.CpuMs < 0 ? "—" : $"{controllers.CpuMs:F1} ms";
+                    GUILayout.Label(L10n.Format("frames.cpu", zh, controllers.Interval, cpu,
+                        controllers.TopName ?? "—", controllers.TopMs), statusStyle);
+                }
+                if (controllers != null && !controllers.Dispatcher)
+                    GUILayout.Label(L10n.Get("frames.dispatch_missing", zh), hintStyle);
+                var budget = BackgroundBudget.Current;
+                if (budget != null)
+                    GUILayout.Label(L10n.Format("frames.budget", zh, budget.Batches, budget.TotalMs, budget.Deferred), statusStyle);
+                if (Main.RuntimeOptimizations)
+                    GUILayout.Label(L10n.Format("frames.queries", zh, Runtime.GameplayOptimizer.ClassQueries,
+                        Runtime.GameplayOptimizer.BuffQueries, Runtime.GameplayOptimizer.OffensiveQueries,
+                        Runtime.GameplayOptimizer.SurpriseQueries, Runtime.FrustumBuffer.Hits, Runtime.GameplayOptimizer.FactQueries), statusStyle);
                 for (int i = 0; i < 3; i++)
                 {
                     FrameBucket bucket = (FrameBucket)i;
@@ -91,6 +107,9 @@ namespace PerformanceImprove
         {
             GUILayout.Label(L10n.Format("frames.stats", zh, segment, s.Seconds, s.Frames / s.Seconds, s.P50Ms,
                 s.P95Ms, s.P99Ms, s.WorstMs, s.Over50, s.LongWithGc), style);
+            GUILayout.Label(s.AllocSamples > 0 ? L10n.Format("frames.alloc", zh,
+                s.AllocBytes / (1024d * s.AllocSamples), s.PeakAllocBytes / 1024d, s.AllocSamples)
+                : L10n.Get("frames.alloc_missing", zh), style);
         }
 
         private static void EnsureStyles()
@@ -372,7 +391,8 @@ namespace PerformanceImprove
             GUILayout.EndVertical();
         }
 
-        private static void DrawRuntimeSection(Configuration config, FeatureGroup features, bool zh, Func<bool> syncLoadSlot)
+        private static void DrawRuntimeSection(Configuration config, FeatureGroup features, Diagnostics.ProbeHost diagnostics,
+            bool zh, Func<bool> syncLoadSlot)
         {
             GUILayout.BeginVertical(UnityEngine.GUI.skin.box);
             DrawSectionHeader(ref expandRuntime, L10n.Get("sec.runtime.title", zh));
@@ -380,6 +400,24 @@ namespace PerformanceImprove
             {
                 GUILayout.Space(2f);
 
+                bool optimize = GUILayout.Toggle(config.RuntimeOptimizations, L10n.Get("runtime.optimize", zh));
+                bool shared = GUILayout.Toggle(config.SharedFrameBudget, L10n.Get("runtime.budget", zh));
+                bool skeleton = GUILayout.Toggle(config.ReuseSkeletonJobs, L10n.Get("runtime.skeleton", zh));
+                if (optimize != config.RuntimeOptimizations || shared != config.SharedFrameBudget || skeleton != config.ReuseSkeletonJobs)
+                {
+                    config.ReuseSkeletonJobs = skeleton;
+                    config.RuntimeOptimizations = optimize;
+                    config.SharedFrameBudget = shared;
+                    if (features.Enabled)
+                    {
+                        Main.ApplyRuntimeSettings();
+                        diagnostics.NextSegment();
+                    }
+                }
+                GUILayout.Label(L10n.Get("runtime.help", zh), hintStyle);
+                if (config.ReuseSkeletonJobs)
+                    GUILayout.Label(L10n.Format("runtime.skeleton_stats", zh, OnOff(Runtime.SkeletonBuffer.Enabled, zh),
+                        Runtime.SkeletonBuffer.Hits, Runtime.SkeletonBuffer.LastRequested, Runtime.SkeletonBuffer.LastCapacity), hintStyle);
                 bool lifecycle = GUILayout.Toggle(config.LifecycleCleanup, L10n.Get("sec.runtime.lifecycle.label", zh));
                 if (lifecycle != config.LifecycleCleanup && (!features.Enabled || features.Lifecycle.Set(lifecycle)))
                     config.LifecycleCleanup = lifecycle;
@@ -564,6 +602,17 @@ namespace PerformanceImprove
                     if (features.Enabled && config.Diagnostics) features.Diagnostics.Set(true);
                 }
                 GUILayout.Label(L10n.Get("sec.adv.light.hint", zh), hintStyle);
+                bool thread = GUILayout.Toggle(config.MainThreadDiagnostics, L10n.Get("runtime.thread", zh));
+                if (thread != config.MainThreadDiagnostics && (!features.Diagnostics.Active || features.Diagnostics.Set(false)))
+                {
+                    config.MainThreadDiagnostics = diagnostics.MainThreadDiagnostics = thread;
+                    if (features.Enabled && config.Diagnostics && !features.Diagnostics.Set(true))
+                    {
+                        config.MainThreadDiagnostics = diagnostics.MainThreadDiagnostics = !thread;
+                        features.Diagnostics.Set(true);
+                    }
+                }
+                GUILayout.Label(L10n.Get("runtime.thread_help", zh), hintStyle);
                 if (diagnostics != null && diagnostics.LogPath != null)
                 {
                     string limitTag = diagnostics.LimitReached ? (diagnostics.WriteError ?? L10n.Get("sec.adv.diagnostics.limit", zh)) : string.Empty;

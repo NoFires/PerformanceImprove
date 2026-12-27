@@ -29,6 +29,8 @@ namespace PerformanceImprove.Diagnostics
         internal readonly double MsInOver50;
         internal readonly int LongWithGc;
         internal readonly int Gc0Delta;
+        internal readonly int AllocSamples;
+        internal readonly long AllocBytes, PeakAllocBytes;
 
         internal FrameSummary(string bucketName, FrameBucketStats stats, string histogram = null)
         {
@@ -47,6 +49,9 @@ namespace PerformanceImprove.Diagnostics
             MsInOver50 = stats.MsInOver50;
             LongWithGc = stats.LongWithGc;
             Gc0Delta = stats.Gc0Delta;
+            AllocSamples = stats.AllocSamples;
+            AllocBytes = stats.AllocBytes;
+            PeakAllocBytes = stats.PeakAllocBytes;
         }
     }
 
@@ -68,8 +73,11 @@ namespace PerformanceImprove.Diagnostics
         internal double MsInOver50 { get; private set; }
         internal int LongWithGc { get; private set; }
         internal int Gc0Delta { get; private set; }
+        internal int AllocSamples { get; private set; }
+        internal long AllocBytes { get; private set; }
+        internal long PeakAllocBytes { get; private set; }
 
-        internal void Add(double frameMs, int gcDelta)
+        internal void Add(double frameMs, int gcDelta, long allocated = -1)
         {
             if (double.IsNaN(frameMs) || double.IsInfinity(frameMs) || frameMs <= 0.0) return;
 
@@ -86,6 +94,12 @@ namespace PerformanceImprove.Diagnostics
             if (frameMs >= 100.0) Over100++;
             if (frameMs >= 250.0) Over250++;
             if (gcDelta > 0) Gc0Delta += gcDelta;
+            if (allocated >= 0)
+            {
+                AllocSamples++;
+                AllocBytes += allocated;
+                if (allocated > PeakAllocBytes) PeakAllocBytes = allocated;
+            }
 
             int bin = frameMs >= MaxBinMs ? MaxBinMs : (int)Math.Floor(frameMs);
             if (bin < 0) bin = 0;
@@ -132,6 +146,8 @@ namespace PerformanceImprove.Diagnostics
             MsInOver50 = 0.0;
             LongWithGc = 0;
             Gc0Delta = 0;
+            AllocSamples = 0;
+            AllocBytes = PeakAllocBytes = 0;
             Array.Clear(bins, 0, bins.Length);
             return summary;
         }
@@ -177,7 +193,7 @@ namespace PerformanceImprove.Diagnostics
             Segment++;
         }
 
-        internal void Add(double nowSeconds, double frameMs, int gcDelta, FrameBucket bucket)
+        internal void Add(double nowSeconds, double frameMs, int gcDelta, FrameBucket bucket, long allocated = -1)
         {
             if (double.IsNaN(frameMs) || double.IsInfinity(frameMs) || frameMs <= 0.0) return;
             if (!windowStarted)
@@ -185,8 +201,8 @@ namespace PerformanceImprove.Diagnostics
                 windowStarted = true;
                 windowStart = nowSeconds;
             }
-            buckets[(int)bucket].Add(frameMs, gcDelta);
-            totals[(int)bucket].Add(frameMs, gcDelta);
+            buckets[(int)bucket].Add(frameMs, gcDelta, allocated);
+            totals[(int)bucket].Add(frameMs, gcDelta, allocated);
         }
 
         internal List<FrameSummary> FlushIfDue(double nowSeconds, bool force)

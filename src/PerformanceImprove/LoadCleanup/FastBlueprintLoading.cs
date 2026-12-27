@@ -396,7 +396,8 @@ namespace PerformanceImprove.LoadCleanup
                 if (string.IsNullOrEmpty(path) || !File.Exists(path)) return;
 
                 var info = new FileInfo(path);
-                if (!ShouldUseInMemoryPack(Enabled, RuntimeOn, SafeReadSystemMemoryMb(), info.Length))
+                if (!ShouldUseInMemoryPack(Enabled, RuntimeOn, SafeReadSystemMemoryMb(), info.Length) ||
+                    (Main.MonitorGrowth && BackgroundBudget.UnderPressure(refresh: true)))
                     return;
 
                 Stopwatch sw = Stopwatch.StartNew();

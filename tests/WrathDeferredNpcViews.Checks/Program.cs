@@ -7,11 +7,17 @@ using System.Reflection.Emit;
 using System.Runtime.CompilerServices;
 using System.Runtime.Serialization;
 using HarmonyLib;
+using Kingmaker.AreaLogic.Cutscenes;
+using Kingmaker.AreaLogic.Cutscenes.Commands;
 using Kingmaker.Blueprints;
+using Kingmaker.Blueprints.Area;
+using Kingmaker.Designers.EventConditionActionSystem.Evaluators;
 using Kingmaker.EntitySystem.Entities;
+using Kingmaker.EntitySystem.Persistence.Scenes;
 using Kingmaker.UnitLogic;
 using WrathDeferredNpcViews;
 using WrathLifecycleFix;
+using Views = WrathDeferredNpcViews.Main;
 
 internal static class Program
 {
@@ -26,7 +32,7 @@ internal static class Program
             string path = System.IO.Path.Combine(Managed, new AssemblyName(e.Name).Name + ".dll");
             return System.IO.File.Exists(path) ? Assembly.LoadFrom(path) : null;
         };
-        try { RunPolicy(); RunWeakSet(); RunDiagnostics(); RunRewrite(); RunWarmup(); RunActualIl(); Console.WriteLine($"{count} checks passed"); return 0; }
+        try { RunPolicy(); RunWeakSet(); RunRuntime(); RunDiagnostics(); RunRewrite(); RunWarmup(); RunSceneStart(); RunActualIl(); Console.WriteLine($"{count} checks passed"); return 0; }
         catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
     }
     private static void RunPolicy()
@@ -220,17 +226,84 @@ internal static class Program
         for (int scan = 0; scan < 1000; scan++) crowd.Snapshot(pending);
         long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
         Check(allocated == 0, "1000 warmed-up NPC queue scans allocate zero bytes, measured " + allocated);
+        Check(crowd.PendingCount == 170 && crowd.MayHavePending && pending.Count == 170, "reused buffer and count reflect live entries only");
+        var states = new List<WeakWorkSet<object>.State>();
+        crowd.Snapshot(pending, states);
+        crowd.Failed(pending[30], 1, false);
+        crowd.Complete(pending[71]);
+        Check(states.Count == pending.Count && states.Select((state, index) =>
+            state.Ready(1, false) == crowd.Ready(pending[index], 1, false)).All(x => x),
+            "scan sees live completion and retry changes even after taking a snapshot");
+        crowd.Snapshot(pending, states);
+        Check(states.Count == 169 && states.Count == pending.Count && !states[30].Ready(2, false) &&
+            states[30].Ready(2, true) && states[30].Ready(3, false), "compact scan preserves retry deadlines and urgent access");
+        before = GC.GetAllocatedBytesForCurrentThread();
+        int ready = 0;
+        for (int scan = 0; scan < 1000; scan++)
+        {
+            crowd.Snapshot(pending, states);
+            for (int i = 0; i < states.Count; i++) if (states[i].Ready(2, false)) ready++;
+        }
+        allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Check(ready == 168000 && allocated == 0, "1000 warmed-up scans with live retry checks allocate zero bytes, measured " + allocated);
         var flush = AccessTools.MethodDelegate<Func<string, bool>>(AccessTools.Method(typeof(WrathDeferredNpcViews.Main), "Flush"));
         flush("script_barrier");
         before = GC.GetAllocatedBytesForCurrentThread();
         for (int tick = 0; tick < 1000; tick++) flush("script_barrier");
         allocated = GC.GetAllocatedBytesForCurrentThread() - before;
         Check(allocated == 0, "1000 empty combat barriers allocate zero bytes, measured " + allocated);
-        Check(crowd.PendingCount == 170 && crowd.MayHavePending && pending.Count == 170, "reused buffer and count reflect live entries only");
         foreach (var unit in pending) crowd.Complete(unit);
         Check(crowd.Snapshot(pending).Count == 0 && !crowd.MayHavePending, "drained scan releases strong references and stops polling");
         GC.KeepAlive(units);
         GC.KeepAlive(first); GC.KeepAlive(second); GC.KeepAlive(third);
+    }
+    private sealed class Service
+    {
+        internal static Service Current;
+        public static Service GetInstance() => Current;
+        public int RequestsCount { get; set; }
+    }
+    private static void RunRuntime()
+    {
+        Views.ResetSession();
+        var civilian = (UnitEntityData)FormatterServices.GetUninitializedObject(typeof(UnitEntityData));
+        Views.Evaluated(civilian);
+        Views.TryEvaluated(true, civilian);
+        Check(Views.KeepDeferred(civilian), "empty queue needs no game or cutscene context to pass through a lookup");
+        var queued = (WeakWorkSet<UnitEntityData>)AccessTools.Field(typeof(Views), "work").GetValue(null);
+        queued.Add(civilian);
+        Check(!Views.KeepDeferred(civilian), "a newly queued model still blocks native dummy replacement");
+        Views.ResetSession();
+        Check(!Views.RuntimeOptimizations && Views.BackgroundAvailable == null && Views.BackgroundSpent == null &&
+            Views.CanWarm(Policy.WarmKind.OffscreenPrewarm, false), "standalone NPC runtime has no global budget dependency");
+        int queries = 0;
+        Views.BackgroundAvailable = () => { queries++; return false; };
+        Check(Views.CanWarm(Policy.WarmKind.Viewport, false) && Views.CanWarm(Policy.WarmKind.Urgent, false) &&
+            Views.CanWarm(Policy.WarmKind.OffscreenPrewarm, true) && queries == 0,
+            "visible, urgent and loading restores do not consult the game-frame budget");
+        Check(!Views.CanWarm(Policy.WarmKind.OffscreenPrewarm, false) && queries == 1,
+            "only in-game offscreen restores may wait for another subsystem");
+        Views.BackgroundAvailable = null;
+        var area = BlueprintGuid.Parse(Policy.AreaId);
+        foreach (bool optimized in new[] { false, true })
+        {
+            Views.RuntimeOptimizations = optimized;
+            Check(Views.IsDrezen(area) && !Views.IsDrezen(null) && !Views.IsDrezen(BlueprintGuid.Empty) &&
+                !Views.IsDrezen(BlueprintGuid.Parse(Policy.StoryReturnAreaId)), "area identity includes the exact Drezen variant");
+        }
+        var read = Views.BindRequestCount(typeof(Service).GetMethod("GetInstance"), typeof(Service).GetProperty("RequestsCount"));
+        Check(read != null && read() == 0, "optional DXT reader tolerates an unregistered service");
+        Service.Current = new Service { RequestsCount = 5 };
+        Check(read() == 5, "optional DXT reader observes a new service");
+        Service.Current = new Service { RequestsCount = 2 };
+        Check(read() == 2 && Views.BindRequestCount(null, null) == null, "DXT reads follow service replacements and tolerate absent methods");
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        int sum = 0;
+        for (int i = 0; i < 1000; i++) if (Views.IsDrezen(area)) sum += read();
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Check(allocated == 0 && sum == 2000, "1000 optimized area and DXT checks allocate zero bytes, measured " + allocated);
+        Service.Current = null;
+        Views.RuntimeOptimizations = false;
     }
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static WeakReference RecordDiagnostic()
@@ -290,8 +363,137 @@ internal static class Program
         public void Reset() => throw new NotSupportedException();
         public void Dispose() => Disposals++;
     }
+    private sealed class CustomArea : BlueprintArea
+    {
+        public Func<bool> CheckParty;
+        public override bool HideParty => CheckParty();
+    }
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static WeakReference CancelScene(Func<BlueprintArea, IEnumerator> queue)
+    {
+        var area = new BlueprintArea { AssetGuid = BlueprintGuid.Parse(Policy.AreaId) };
+        queue(area);
+        return new WeakReference(area);
+    }
+    private static void RunSceneStart()
+    {
+        object Empty(Type type) => FormatterServices.GetUninitializedObject(type);
+        var singleton = AccessTools.Field(typeof(Kingmaker.Game), "s_Instance");
+        var game = Empty(typeof(Kingmaker.Game));
+        var state = AccessTools.Field(typeof(Kingmaker.Game), "State");
+        state.SetValue(game, Empty(state.FieldType));
+        var loader = (SceneLoader)Empty(typeof(SceneLoader));
+        var factory = AccessTools.Method(typeof(SceneLoader), "LoadAreaCoroutine");
+        var harmony = new Harmony("WrathDeferredNpcViews.Checks.SceneStart");
+        var enabled = AccessTools.Field(typeof(Views), "enabled");
+        var settings = AccessTools.Field(typeof(Views), "settings");
+        bool Session() => (bool)AccessTools.Field(typeof(Views), "session").GetValue(null);
+        bool FromSave() => (bool)AccessTools.Field(typeof(Views), "restoringSave").GetValue(null);
+        var loadingSave = AccessTools.Property(typeof(Kingmaker.Game), "LoadingSave");
+        int Generation() => (int)AccessTools.Field(typeof(Views), "generation").GetValue(null);
+        var area = new BlueprintArea { AssetGuid = BlueprintGuid.Parse(Policy.AreaId) };
+        IEnumerator Queue(BlueprintArea target) => (IEnumerator)factory.Invoke(loader, new object[] { target, null, null, false, null });
+        try
+        {
+            singleton.SetValue(null, game);
+            enabled.SetValue(null, true);
+            var config = new Settings();
+            settings.SetValue(null, config);
+            Views.RuntimeOptimizations = true;
+            harmony.Patch(factory, postfix: new HarmonyMethod(typeof(Views), nameof(Views.BeginArea)));
+            loadingSave.SetValue(game, Empty(loadingSave.PropertyType));
+            var scene = Queue(area);
+            loadingSave.SetValue(game, null); // LoadArea clears LoadingSave as soon as it finishes scheduling.
+            var transition = Queue(area);
+            var original = scene;
+            Views.ResetSession(); // SaveManager.LoadRoutine calls Game.DisposeState after the iterators are queued.
+            Views.WrapLoadingProcess(ref scene);
+            Check(Session() && ReferenceEquals(original, scene), "first save load starts NPC work after DisposeState, preserving the scene iterator");
+            Check(FromSave(), "save actor prewarm survives registration of a normal transition and old state disposal");
+            int started = Generation();
+            Views.ScriptBarrier();
+            Views.WrapLoadingProcess(ref scene);
+            Check(Generation() == started && (bool)AccessTools.Field(typeof(Views), "barrier").GetValue(null),
+                "a repeated start cannot reopen the script barrier");
+            var after = (IEnumerator)Empty(Views.FindAfterSceneIteratorType());
+            var native = after;
+            Views.WrapLoadingProcess(ref after);
+            var wrapper = after;
+            Views.WrapLoadingProcess(ref after);
+            Check(!ReferenceEquals(native, after) && ReferenceEquals(wrapper, after), "warmup wraps the active after-scene process exactly once");
+            Views.WrapLoadingProcess(ref transition);
+            Check(Session() && !FromSave(), "ordinary transitions never inherit the preceding save's actor warmup");
+            var next = Queue(area);
+            var excluded = Queue(new BlueprintArea { IsGlobalMap = true });
+            Check(!Session(), "registration invalidates the previous session without starting a queued one");
+            IEnumerator unrelated = new Sequence();
+            original = unrelated;
+            Views.WrapLoadingProcess(ref unrelated);
+            Check(!Session() && ReferenceEquals(original, unrelated), "foreign processes neither start NPC work nor change identity");
+            Views.WrapLoadingProcess(ref next);
+            Check(Session(), "queued scene starts independently of a later registration");
+            Views.WrapLoadingProcess(ref excluded);
+            Check(!Session(), "an excluded area clears the active session");
+            scene = Queue(area);
+            Views.Toggle(null, false);
+            Views.Toggle(null, true);
+            Views.WrapLoadingProcess(ref scene);
+            Check(!Session(), "disable and re-enable cannot revive a cancelled registration");
+            var cancelled = CancelScene(Queue);
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+            Check(!cancelled.IsAlive, "abandoning an unstarted iterator releases its area");
+            config.ProfileOnly = true;
+            scene = Queue(area);
+            Views.WrapLoadingProcess(ref scene);
+            Check(Session() && !(bool)AccessTools.Property(typeof(Views), "CanDefer").GetValue(null),
+                "profile-only load never defers unit views");
+            config.ProfileOnly = false;
+            var broken = Queue(new CustomArea { AssetGuid = area.AssetGuid, CheckParty = () => throw new InvalidOperationException("foreign area lookup failed") });
+            original = broken;
+            Views.WrapLoadingProcess(ref broken);
+            Check(!Session() && ReferenceEquals(original, broken), "failed area checks leave the original scene process intact");
+            var interrupted = Queue(new CustomArea { AssetGuid = area.AssetGuid, CheckParty = () => { Views.ResetSession(); return false; } });
+            Views.WrapLoadingProcess(ref interrupted);
+            Check(!Session(), "a reentrant disposal cancels scene initialization");
+            Views.RuntimeOptimizations = false;
+            scene = Queue(area);
+            Check(Session(), "standalone registration retains legacy timing");
+            Views.ResetSession();
+            Views.WrapLoadingProcess(ref scene);
+            Check(!Session(), "legacy mode never initializes a second time");
+        }
+        finally
+        {
+            harmony.UnpatchAll(harmony.Id);
+            Views.ResetSession();
+            Views.RuntimeOptimizations = false;
+            enabled.SetValue(null, false);
+            settings.SetValue(null, null);
+            singleton.SetValue(null, null);
+        }
+    }
     private static void RunWarmup()
     {
+        var actor = new UnitFromSpawner { Spawner = new EntityReference { UniqueId = "vendor" } };
+        var animation = (CommandUnitPlayCutsceneAnimation)FormatterServices.GetUninitializedObject(typeof(CommandUnitPlayCutsceneAnimation));
+        AccessTools.Field(animation.GetType(), "m_Unit").SetValue(animation, actor);
+        var mode = (CommandSetCombatMode)FormatterServices.GetUninitializedObject(typeof(CommandSetCombatMode));
+        mode.Target = actor;
+        var commands = new List<CommandBase> { animation, mode };
+        var gate = new Gate { StartedTracks = new List<Track> { new Track { Commands = commands } } };
+        var track = new CutscenePlayerTrackData { StartGate = new CutscenePlayerGateData { Gate = gate } };
+        Check(Views.ActiveSpawner(track) == null, "inactive animation does not prewarm a distant model");
+        track.IsPlaying = true;
+        Check(Views.ActiveSpawner(track) == "vendor", "restoring an active animation finds its actor without evaluating the script");
+        track.CommandIndex++;
+        Check(Views.ActiveSpawner(track) == "vendor", "active combat stance finds its actor");
+        mode.Target = null;
+        Check(Views.ActiveSpawner(track) == null, "missing evaluator keeps synchronous fallback");
+        track.CommandIndex++;
+        Check(Views.ActiveSpawner(track) == null, "finished tracks have no prewarm target");
+
         var source = new Sequence(); int calls = 0, completed = 0;
         var wrapped = WarmupSequence.Append(source, () => true, () => ++calls <= 2, () => completed++);
         Check(wrapped.MoveNext() && wrapped.Current == source.Token && calls == 0, "original loading yield forwarded before warmup");
@@ -387,11 +589,15 @@ internal static class Program
             !WrathDeferredNpcViews.Main.IsAfterSceneLoaderProcess(typeof(string)) &&
             !WrathDeferredNpcViews.Main.IsAfterSceneLoaderProcess(typeof(WarmupSequence)) &&
             !WrathDeferredNpcViews.Main.IsAfterSceneLoaderProcess(null), "IsAfterSceneLoaderProcess matches only the exact iterator type");
-        var startLoading = AccessTools.Method(typeof(Kingmaker.EntitySystem.Persistence.LoadingProcess), "StartLoadingProcess",
-            new[] { typeof(IEnumerator), typeof(Action), typeof(Kingmaker.EntitySystem.Persistence.LoadingProcessTag), typeof(Func<IDisposable>) });
+        var loading = typeof(Kingmaker.EntitySystem.Persistence.LoadingProcess);
+        var parameters = new[] { typeof(IEnumerator), typeof(Action), typeof(Kingmaker.EntitySystem.Persistence.LoadingProcessTag), typeof(Func<IDisposable>) };
+        var startLoading = AccessTools.Method(loading, "StartLoadingProcessInternal", parameters);
         Check(startLoading != null && startLoading.GetParameters().Length == 4 &&
             startLoading.GetParameters()[0].Name == "process" && startLoading.GetParameters()[0].ParameterType == typeof(IEnumerator),
-            "LoadingProcess.StartLoadingProcess exposes IEnumerator process first");
+            "LoadingProcess.StartLoadingProcessInternal exposes IEnumerator process first");
+        Check(PatchProcessor.GetOriginalInstructions(AccessTools.Method(loading, "TickLoading")).Count(i => i.Calls(startLoading)) == 1 &&
+            PatchProcessor.GetOriginalInstructions(AccessTools.Method(loading, "StartLoadingProcess", parameters)).Count(i => i.Calls(startLoading)) == 1,
+            "queued and immediate loading both reach exactly one internal start");
         var wrapMethod = AccessTools.Method(typeof(WrathDeferredNpcViews.Main), "WrapLoadingProcess");
         Check(wrapMethod != null && wrapMethod.GetParameters().Length == 1 &&
             wrapMethod.GetParameters()[0].Name == "process" && wrapMethod.GetParameters()[0].ParameterType == typeof(IEnumerator).MakeByRefType(),
@@ -401,7 +607,7 @@ internal static class Program
         {
             warmupHarmony.Patch(startLoading, prefix: new HarmonyMethod(wrapMethod));
             var startPatchInfo = Harmony.GetPatchInfo(startLoading);
-            Check(startPatchInfo != null && startPatchInfo.Prefixes.Any(p => p.owner == warmupHarmony.Id), "WrapLoadingProcess attaches cleanly to StartLoadingProcess");
+            Check(startPatchInfo != null && startPatchInfo.Prefixes.Any(p => p.owner == warmupHarmony.Id), "WrapLoadingProcess attaches cleanly to StartLoadingProcessInternal");
         }
         finally { warmupHarmony.UnpatchAll(warmupHarmony.Id); }
         var clearedInfo = Harmony.GetPatchInfo(startLoading);
@@ -411,6 +617,13 @@ internal static class Program
             AccessTools.Method(typeof(Kingmaker.Controllers.Dialog.DialogController), "StartDialog") != null, "cutscene and dialog barrier hooks available");
         Check(AccessTools.Method(unit, "JoinCombat", new[] { typeof(bool) }) != null, "combat escape hook available before unit joins combat");
         var views = typeof(WrathDeferredNpcViews.Main);
+        var scan = PatchProcessor.GetOriginalInstructions(AccessTools.Method(views, "ScanAndWarm")).ToList();
+        int safe = scan.FindIndex(i => i.Calls(AccessTools.Method(views, "Safe")));
+        int distance = scan.FindIndex(i => i.Calls(AccessTools.Method(views, "DistanceSquared")));
+        int projection = scan.FindIndex(i => i.operand is MethodInfo m && m.Name == "WorldToViewportPoint");
+        int budget = scan.FindIndex(i => i.Calls(AccessTools.Method(views, "CanWarm")));
+        Check(safe >= 0 && safe < distance && distance < projection && projection < budget,
+            "urgent safety and distance checks precede projection and the optional background budget");
         var combat = AccessTools.Method(views, "CombatUpdated");
         Check(!PatchProcessor.GetOriginalInstructions(combat).Any(c => c.Calls(AccessTools.Method(views, "ScriptBarrier"))) &&
             combat.GetParameters().Any(p => p.Name == "__state" && p.ParameterType == typeof(bool)),
@@ -440,6 +653,9 @@ internal static class Program
             getServiceInstance.MakeGenericMethod(typeof(Kingmaker.Visual.CharacterSystem.CharacterAtlasService)).ReturnType ==
             typeof(Kingmaker.Visual.CharacterSystem.CharacterAtlasService),
             "Services.GetInstance<CharacterAtlasService>() resolves cleanly");
+        var dxt = Type.GetType("Owlcat.Runtime.Visual.Dxt.DxtCompressorService, DXTCompressor", true);
+        Check(Views.BindRequestCount(getServiceInstance.MakeGenericMethod(dxt), dxt.GetProperty("RequestsCount")) != null,
+            "actual optional DXT service binds without creating a compressor");
 
         var cpType = typeof(Kingmaker.AreaLogic.Cutscenes.CutscenePlayerData);
         Check(AccessTools.Property(cpType, "LockControls")?.PropertyType == typeof(bool), "CutscenePlayerData.LockControls bool property exists");

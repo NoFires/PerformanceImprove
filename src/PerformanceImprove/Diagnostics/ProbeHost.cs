@@ -10,6 +10,7 @@ using System.Runtime.CompilerServices;
 using System.Text;
 using HarmonyLib;
 using Kingmaker.EntitySystem.Entities;
+using Kingmaker.Modding;
 using Kingmaker.UnitLogic;
 using Kingmaker.UnitLogic.Abilities.Blueprints;
 using UnityEngine;
@@ -42,6 +43,7 @@ namespace PerformanceImprove.Diagnostics
         private LogSink sink;
         private Process process;
         private double nextSample;
+        private bool modSetWritten;
         private volatile bool enabled;
         private volatile bool skipKnownReadd;
 
@@ -116,6 +118,10 @@ namespace PerformanceImprove.Diagnostics
         private double peakMs;
         private double nextRanking;
         internal bool Lightweight { get; set; }
+        internal bool MainThreadDiagnostics { get; set; }
+        internal ControllerTimings Controllers { get; private set; }
+        private FrameAllocations allocations;
+        private bool startControllers;
         private readonly Dictionary<int, ProbeBakeSession> activeProbeBakes = new Dictionary<int, ProbeBakeSession>();
         private int lastGc0 = -1;
 
@@ -175,13 +181,18 @@ namespace PerformanceImprove.Diagnostics
                 loadingProcessType = AccessTools.TypeByName("Kingmaker.EntitySystem.Persistence.LoadingProcess");
                 loadingInstanceField = loadingProcessType == null ? null : AccessTools.Field(loadingProcessType, "s_Instance");
                 lastGc0 = GC.CollectionCount(0);
+                allocations = new FrameAllocations();
+                allocations.Start();
+                startControllers = MainThreadDiagnostics && !Lightweight;
                 instance = this;
                 WriteSession();
                 InstallProbes();
                 if (sink.Bytes == 0 && sink.Failure != null) throw new IOException("Diagnostics log unavailable", sink.Failure);
                 enabled = true;
                 nextSample = 0;
+                modSetWritten = false;
                 nextRanking = 5;
+                Application.quitting += FlushBeforeQuit;
                 return true;
             }
             catch (Exception ex)
@@ -199,6 +210,14 @@ namespace PerformanceImprove.Diagnostics
         {
             if (!enabled && sink == null && harmony == null) return true;
             enabled = false;
+            try { FlushBeforeQuit(); }
+            finally { Shutdown(); }
+            return harmony == null;
+        }
+
+        // UMM can exit without unloading mods. Flush the partial window while Unity is still alive.
+        internal void FlushBeforeQuit()
+        {
             try
             {
                 EmitFrames(clock.Elapsed.TotalSeconds, force: true);
@@ -206,15 +225,19 @@ namespace PerformanceImprove.Diagnostics
                 FlushTimings();
                 sink?.Flush();
             }
-            finally { Shutdown(); }
-            return harmony == null;
+            catch (Exception ex) { LastError = ex.ToString(); }
         }
 
         internal bool Unload() => Stop();
 
         private void Shutdown()
         {
+            Application.quitting -= FlushBeforeQuit;
             if (ReferenceEquals(instance, this)) instance = null;
+            Controllers?.Stop();
+            Controllers = null;
+            allocations?.Dispose();
+            allocations = null;
             // Keep the owner on failure so a later stop can retry without replaying the session.
             try { harmony?.UnpatchAll(HarmonyId); harmony = null; }
             catch (Exception ex) { LastError = ex.ToString(); }
@@ -235,6 +258,19 @@ namespace PerformanceImprove.Diagnostics
         internal void Tick(float delta)
         {
             if (!enabled) return;
+            // UMM has finished loading the other mods by the first update.
+            if (startControllers)
+            {
+                startControllers = false;
+                Controllers = new ControllerTimings();
+                try
+                {
+                    if (!Controllers.Install(harmony)) missing.Add("GameMode.Tick:unsupported or already rewritten");
+                }
+                catch (Exception ex) { missing.Add("GameMode.Tick:" + ex.GetType().Name); }
+                sink.Write(clock.Elapsed.TotalSeconds, "dispatch", "available", Controllers.Dispatcher,
+                    "missing", string.Join("; ", missing));
+            }
             double now = clock.Elapsed.TotalSeconds;
 
             double unscaledMs = Time.unscaledDeltaTime * 1000.0;
@@ -246,19 +282,24 @@ namespace PerformanceImprove.Diagnostics
             bool loading = IsLoadingNow();
             object area = loading ? null : LoadedArea();
             FrameBucket bucket = loading ? FrameBucket.Loading : (area != null ? FrameBucket.Ingame : FrameBucket.Menu);
-            Frames.Add(now, frameMs, gcDelta, bucket);
+            long allocated = allocations?.Read() ?? -1;
+            Frames.Add(now, frameMs, gcDelta, bucket, allocated);
             if (frameMs >= 100 && peakMethod != null)
                 Activity.RecordCall(peakMethod.DeclaringType?.Name + "." + peakMethod.Name, peakMs);
             peakMs = 0;
             peakMethod = null;
             if (Activity.Frame(now, frameMs, bucket, gcDelta, WrathDeferredNpcViews.Main.RestoredViews,
-                LoadCleanup.LazyPlaceholderLevelUp.MaterializedUnits, currentStage) && !LimitReached)
+                LoadCleanup.LazyPlaceholderLevelUp.MaterializedUnits, currentStage, allocated, Controllers) && !LimitReached)
             {
                 var stall = Activity.Recent[0];
                 sink.Write(now, "stall", "segment", Frames.Segment, "bucket", bucket.ToString(), "ms", frameMs,
                     "gc0_delta", gcDelta, "stage", stall.Stage, "views", stall.Views, "levels", stall.Levels,
+                    "alloc_bytes", allocated < 0 ? (long?)null : allocated, "controller", stall.Controller,
+                    "controller_ms", stall.ControllerMs, "controllers_ms", Controllers?.Dispatcher == true ? (double?)Controllers.FrameMs : null,
                     "ui_updates", stall.UiUpdates, "peak", stall.Slowest, "peak_ms", stall.PeakMs, "area", Area());
             }
+            Controllers?.ResetFrame();
+            if (LimitReached) Controllers?.Stop();
             if (bucket != FrameBucket.Loading) currentStage = null;
             if (Activity.ReadyForVisit(now, bucket, area)) EmitMemory("visit");
             if (LimitReached) return;
@@ -266,6 +307,7 @@ namespace PerformanceImprove.Diagnostics
 
             if (now < nextSample) return;
             nextSample = now + sampleSeconds;
+            TryWriteModSet(now);
             if (now >= nextRanking)
             {
                 FlushRanking();
@@ -284,7 +326,10 @@ namespace PerformanceImprove.Diagnostics
             EmitFrames(now, force: true);
             FlushTimings();
             Frames.NextSegment();
+            Controllers?.ResetFrame();
             sink?.Write(now, "segment", "segment", Frames.Segment, "area", Area(), "skip_known_readd", skipKnownReadd,
+                "runtime_optimizations", Main.RuntimeOptimizations, "shared_budget", BackgroundBudget.Current != null,
+                "skeleton_requested", Main.SkeletonRequested,
                 "mod_timings", ModRanking.Active);
             if (process != null && !LimitReached) EmitMemory("segment");
         }
@@ -316,6 +361,50 @@ namespace PerformanceImprove.Diagnostics
         }
 
         // ---- session + records -----------------------------------------------------------------
+
+        private void TryWriteModSet(double now)
+        {
+            if (modSetWritten) return;
+            string umm = null, owlcat = null;
+            bool complete = true;
+            string Label(string id, string version)
+            {
+                if (string.IsNullOrWhiteSpace(id) || string.IsNullOrWhiteSpace(version) ||
+                    id.Contains(";") || version.Contains(";")) complete = false;
+                return id + "@" + version;
+            }
+            try
+            {
+                // Start runs synchronously on the game thread. Instance would initialize the manager early.
+                if (!entry.Active) return;
+                var type = typeof(OwlcatModificationsManager);
+                var manager = AccessTools.Field(type, "s_Instance").GetValue(null);
+                if (manager == null || !(bool)AccessTools.Field(type, "m_Started").GetValue(manager)) return;
+                // The public getter can be patched to include a mod still being applied.
+                var applied = (OwlcatModification[])AccessTools.Field(type, "<AppliedModifications>k__BackingField").GetValue(manager);
+                var names = new List<string>();
+                foreach (var mod in applied)
+                {
+                    if (mod?.Manifest == null || mod.LoadException != null || mod.ApplyException != null)
+                    {
+                        complete = false;
+                        continue;
+                    }
+                    if (mod.IsEnabled != null) complete = false; // Don't invoke optional mod code.
+                    names.Add(Label(mod.Manifest.UniqueName, mod.Manifest.Version));
+                }
+                if (applied.Length == 0 || names.Count != 0) owlcat = string.Join("; ", names);
+            }
+            catch { complete = false; }
+            try
+            {
+                umm = string.Join("; ", UnityModManager.modEntries.Where(m => m.Active)
+                    .Select(m => Label(m.Info.Id, m.Info.Version)));
+            }
+            catch { complete = false; }
+            modSetWritten = true;
+            sink.Write(now, "mod_set", "umm", umm, "owlcat", owlcat, "complete", complete);
+        }
 
         private void WriteSession()
         {
@@ -349,6 +438,9 @@ namespace PerformanceImprove.Diagnostics
                 "assembly_sha256", assemblyHash,
                 "sample_seconds", sampleSeconds,
                 "lightweight", Lightweight,
+                "main_thread", MainThreadDiagnostics && !Lightweight,
+                "runtime_optimizations", Main.RuntimeOptimizations, "shared_budget", BackgroundBudget.Current != null,
+                "skeleton_requested", Main.SkeletonRequested,
                 "mod_timings", ModRanking.Active,
                 "skip_known_readd", skipKnownReadd,
                 "gc_incremental", GcTuning.Main.RuntimeIsIncremental,
@@ -391,6 +483,8 @@ namespace PerformanceImprove.Diagnostics
                     "ms_in_over50", s.MsInOver50,
                     "long_with_gc", s.LongWithGc,
                     "gc0_delta", s.Gc0Delta,
+                    "alloc_samples", s.AllocSamples, "alloc_bytes", s.AllocSamples > 0 ? (long?)s.AllocBytes : null,
+                    "alloc_peak_bytes", s.AllocSamples > 0 ? (long?)s.PeakAllocBytes : null,
                     "mono_heap_mb", monoHeapMb,
                     "gc_incremental", gcIncremental,
                     "gc_slice_ns", gcSliceNs);
@@ -443,8 +537,18 @@ namespace PerformanceImprove.Diagnostics
                 long mono = Profiler.GetMonoHeapSizeLong();
                 if (reason == "visit") Activity.Visit(area, privateBytes >> 20, reserved >> 20, mono >> 20);
                 if (LimitReached) return;
+                bool low = BackgroundBudget.UnderPressure();
                 sink.Write(clock.Elapsed.TotalSeconds, "memory",
-                    "reason", reason,
+                    "reason", reason, "segment", Frames.Segment,
+                    "system_low", BackgroundBudget.FreePhysicalMb.HasValue ? (bool?)low : null,
+                    "free_physical_mb", BackgroundBudget.FreePhysicalMb, "free_commit_mb", BackgroundBudget.FreeCommitMb,
+                    "frustum_hits", Runtime.FrustumBuffer.Hits,
+                    "skeleton_reuse", Runtime.SkeletonBuffer.Enabled, "skeleton_hits", Runtime.SkeletonBuffer.Hits,
+                    "budget_batches", BackgroundBudget.Current?.Batches, "budget_skips", BackgroundBudget.Current?.Deferred,
+                    "budget_ms", BackgroundBudget.Current?.TotalMs,
+                    "class_queries", Runtime.GameplayOptimizer.ClassQueries, "buff_queries", Runtime.GameplayOptimizer.BuffQueries,
+                    "fact_queries", Runtime.GameplayOptimizer.FactQueries,
+                    "offensive_queries", Runtime.GameplayOptimizer.OffensiveQueries, "surprise_queries", Runtime.GameplayOptimizer.SurpriseQueries,
                     "private_bytes", privateBytes,
                     "working_set_bytes", workingSet,
                     "gc0", GC.CollectionCount(0),
@@ -489,6 +593,7 @@ namespace PerformanceImprove.Diagnostics
         private void FlushTimings()
         {
             if (sink == null || LimitReached) return;
+            Controllers?.Flush(sink, clock.Elapsed.TotalSeconds, Frames.Segment);
             lock (gate)
             {
                 if (timings.Count == 0) return;
@@ -501,7 +606,7 @@ namespace PerformanceImprove.Diagnostics
             {
                 if (LimitReached) break;
                 TimingAggregate value = item.Value;
-                sink.Write(now, "timing",
+                sink.Write(now, "timing", "segment", Frames.Segment,
                     "method", Label(item.Key),
                     "calls", value.Count,
                     "total_ms", value.TotalMs,
@@ -533,6 +638,13 @@ namespace PerformanceImprove.Diagnostics
 
         private void InstallDetailedProbes()
         {
+            if (MainThreadDiagnostics)
+            {
+                Probe("Kingmaker.Runner", "Update");
+                Probe("Kingmaker.Game", "Tick");
+                Probe("Kingmaker.View.UnitMovementAgent", "FindPath");
+                Probe("Kingmaker.AI.AiBrainController", "SelectAction");
+            }
             foreach (ProbeSpec spec in StandardProbes)
                 Probe(spec.TypeName, spec.Methods);
             foreach (ProbeSpec spec in ExtraUiProbes)
