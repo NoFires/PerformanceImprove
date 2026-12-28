@@ -54,16 +54,16 @@ namespace PerformanceImprove.LoadCleanup
         private static PropertyInfo reactiveBoolValueProp;
 
         private static Type scrollBarProviderType;
-        private static FieldInfo scrollValueUpdatedField;
-        private static FieldInfo scrollDragTrackerField;
-        private static FieldInfo dragTrackerIsDraggedField;
-        private static FieldInfo scrollProvidersField;
-        private static FieldInfo scrollContentField;
-        private static FieldInfo scrollSettingsField;
+        private static Func<object, bool> readScrollValueUpdated;
+        private static Func<object, object> readScrollDragTracker;
+        private static Func<object, bool> readDragTrackerIsDragged;
+        private static Func<object, object> readScrollProviders;
+        private static Func<object, object> readScrollContent;
+        private static Func<object, object> readScrollSettings;
         private static Func<object, int> updateViewRectFast;
         private static Func<object, float, Vector2> getVector2FromFloat;
-        private static FieldInfo walkerBufferField;
-        private static FieldInfo walkerLayoutEngineField;
+        private static Func<object, object> readWalkerBuffer;
+        private static Func<object, object> readWalkerLayoutEngine;
         private static Func<object, object, bool> isInFieldOfViewFast;
 
         private static MethodInfo getViewModelMethod;
@@ -81,18 +81,18 @@ namespace PerformanceImprove.LoadCleanup
         private static PropertyInfo infoSectionBodyValueProp;
         private static PropertyInfo infoBaseMainTemplateProp;
         private static Type tooltipLevelUpType;
-        private static FieldInfo tooltipLevelUpInfoField;
-        private static FieldInfo levelUpInfoUnitField;
-        private static FieldInfo levelUpInfoStateField;
-        private static FieldInfo levelUpInfoParentSelField;
+        private static Func<object, object> readTooltipLevelUpInfo;
+        private static Func<object, object> readLevelUpInfoUnit;
+        private static Func<object, object> readLevelUpInfoState;
+        private static Func<object, object> readLevelUpInfoParentSel;
         private static Type classInfoType;
-        private static FieldInfo classInfoClassField;
-        private static FieldInfo classInfoArchetypeField;
-        private static FieldInfo classInfoLevelField;
-        private static FieldInfo classInfoPrereqDoneField;
+        private static Func<object, object> readClassInfoClass;
+        private static Func<object, object> readClassInfoArchetype;
+        private static Func<object, int?> readClassInfoLevel;
+        private static Func<object, bool> readClassInfoPrereqDone;
         private static Type classBuildInfoType;
-        private static FieldInfo classBuildInfoControllerField;
-        private static FieldInfo classBuildInfoShowAutoField;
+        private static Func<object, object> readClassBuildInfoController;
+        private static Func<object, bool> readClassBuildInfoShowAuto;
 
         private static long lastMouseWheelScrollTicks;
         private static IDisposable pendingHoverTimer;
@@ -418,16 +418,16 @@ namespace PerformanceImprove.LoadCleanup
             itemVmCanDropPlanField = null;
             reactiveBoolValueProp = null;
             scrollBarProviderType = null;
-            scrollValueUpdatedField = null;
-            scrollDragTrackerField = null;
-            dragTrackerIsDraggedField = null;
-            scrollProvidersField = null;
-            scrollContentField = null;
-            scrollSettingsField = null;
+            readScrollValueUpdated = null;
+            readScrollDragTracker = null;
+            readDragTrackerIsDragged = null;
+            readScrollProviders = null;
+            readScrollContent = null;
+            readScrollSettings = null;
             updateViewRectFast = null;
             getVector2FromFloat = null;
-            walkerBufferField = null;
-            walkerLayoutEngineField = null;
+            readWalkerBuffer = null;
+            readWalkerLayoutEngine = null;
             isInFieldOfViewFast = null;
             getViewModelMethod = null;
             invokeInTimeMethod = null;
@@ -444,18 +444,18 @@ namespace PerformanceImprove.LoadCleanup
             infoSectionBodyValueProp = null;
             infoBaseMainTemplateProp = null;
             tooltipLevelUpType = null;
-            tooltipLevelUpInfoField = null;
-            levelUpInfoUnitField = null;
-            levelUpInfoStateField = null;
-            levelUpInfoParentSelField = null;
+            readTooltipLevelUpInfo = null;
+            readLevelUpInfoUnit = null;
+            readLevelUpInfoState = null;
+            readLevelUpInfoParentSel = null;
             classInfoType = null;
-            classInfoClassField = null;
-            classInfoArchetypeField = null;
-            classInfoLevelField = null;
-            classInfoPrereqDoneField = null;
+            readClassInfoClass = null;
+            readClassInfoArchetype = null;
+            readClassInfoLevel = null;
+            readClassInfoPrereqDone = null;
             classBuildInfoType = null;
-            classBuildInfoControllerField = null;
-            classBuildInfoShowAutoField = null;
+            readClassBuildInfoController = null;
+            readClassBuildInfoShowAuto = null;
             ResetThreadState();
         }
 
@@ -689,6 +689,17 @@ namespace PerformanceImprove.LoadCleanup
         private static Type ResolveType(string fullName, string assemblyName) =>
             AccessTools.TypeByName(fullName) ?? Type.GetType(fullName + ", " + assemblyName, throwOnError: false);
 
+        private static Func<object, T> FieldReader<T>(Type type, string name)
+        {
+            var field = AccessTools.Field(type, name);
+            if (field == null || field.IsStatic || !typeof(T).IsAssignableFrom(field.FieldType)) return null;
+            AccessTools.FieldRef<object, T> read = null;
+            try { read = AccessTools.FieldRefAccess<object, T>(field); }
+            catch (Exception ex) { RecordFault("FieldReader " + name, ex); }
+            return instance => PerformanceImprove.Main.RuntimeOptimizations && read != null
+                ? read(instance) : (T)field.GetValue(instance);
+        }
+
         private static void TryInstallVirtualListPatches()
         {
             try
@@ -711,15 +722,15 @@ namespace PerformanceImprove.LoadCleanup
                 }
 
                 MethodInfo scrollUpdated = AccessTools.DeclaredMethod(scrollBarProviderType, "ScrollUpdated", Type.EmptyTypes);
-                scrollValueUpdatedField = AccessTools.Field(scrollBarProviderType, "m_ScrollValueUpdated");
-                scrollDragTrackerField = AccessTools.Field(scrollBarProviderType, "m_ScrollbarDragTracker");
-                dragTrackerIsDraggedField = AccessTools.Field(dragTrackerType, "m_IsDragged");
+                readScrollValueUpdated = FieldReader<bool>(scrollBarProviderType, "m_ScrollValueUpdated");
+                readScrollDragTracker = FieldReader<object>(scrollBarProviderType, "m_ScrollbarDragTracker");
+                readDragTrackerIsDragged = FieldReader<bool>(dragTrackerType, "m_IsDragged");
 
                 MethodInfo updateScrollValue = AccessTools.DeclaredMethod(virtualListScrollType, "UpdateScrollValue", Type.EmptyTypes);
-                scrollProvidersField = AccessTools.Field(virtualListScrollType, "m_ScrollProviders");
+                readScrollProviders = FieldReader<object>(virtualListScrollType, "m_ScrollProviders");
                 MethodInfo setContentPosition = AccessTools.DeclaredMethod(virtualListScrollType, "SetContentPosition", new[] { typeof(float) });
-                scrollContentField = AccessTools.Field(virtualListScrollType, "m_Content");
-                scrollSettingsField = AccessTools.Field(virtualListScrollType, "m_Settings");
+                readScrollContent = FieldReader<object>(virtualListScrollType, "m_Content");
+                readScrollSettings = FieldReader<object>(virtualListScrollType, "m_Settings");
 
                 MethodInfo updateViewRect = AccessTools.DeclaredMethod(virtualListElementType, "UpdateViewRectTransform", Type.EmptyTypes);
                 MethodInfo getVector2Method = AccessTools.DeclaredMethod(
@@ -727,20 +738,20 @@ namespace PerformanceImprove.LoadCleanup
                     "GetVector2FromFloat",
                     new[] { layoutSettingsIface, typeof(float) });
                 MethodInfo updateUsually = AccessTools.DeclaredMethod(virtualListWalkerType, "UpdateUsually", Type.EmptyTypes);
-                walkerBufferField = AccessTools.Field(virtualListWalkerType, "m_Buffer");
-                walkerLayoutEngineField = AccessTools.Field(virtualListWalkerType, "m_LayoutEngine");
+                readWalkerBuffer = FieldReader<object>(virtualListWalkerType, "m_Buffer");
+                readWalkerLayoutEngine = FieldReader<object>(virtualListWalkerType, "m_LayoutEngine");
                 MethodInfo isInFieldOfViewMethod = AccessTools.DeclaredMethod(
                     layoutEngineIface,
                     "IsInFieldOfView",
                     new[] { virtualListElementType });
 
-                if (scrollUpdated == null || scrollValueUpdatedField == null ||
-                    scrollDragTrackerField == null || dragTrackerIsDraggedField == null ||
-                    updateScrollValue == null || scrollProvidersField == null ||
-                    setContentPosition == null || scrollContentField == null || scrollSettingsField == null ||
+                if (scrollUpdated == null || readScrollValueUpdated == null ||
+                    readScrollDragTracker == null || readDragTrackerIsDragged == null ||
+                    updateScrollValue == null || readScrollProviders == null ||
+                    setContentPosition == null || readScrollContent == null || readScrollSettings == null ||
                     updateViewRect == null || getVector2Method == null ||
-                    updateUsually == null || walkerBufferField == null ||
-                    walkerLayoutEngineField == null || isInFieldOfViewMethod == null)
+                    updateUsually == null || readWalkerBuffer == null ||
+                    readWalkerLayoutEngine == null || isInFieldOfViewMethod == null)
                 {
                     return;
                 }
@@ -999,18 +1010,18 @@ namespace PerformanceImprove.LoadCleanup
 
         private static bool IsScrollBarProviderDragged(object provider)
         {
-            if (provider == null || scrollDragTrackerField == null || dragTrackerIsDraggedField == null)
+            if (provider == null || readScrollDragTracker == null || readDragTrackerIsDragged == null)
                 return false;
-            object tracker = scrollDragTrackerField.GetValue(provider);
+            object tracker = readScrollDragTracker(provider);
             if (tracker == null) return false;
-            return (bool)dragTrackerIsDraggedField.GetValue(tracker);
+            return readDragTrackerIsDragged(tracker);
         }
 
         private static bool IsAnyScrollBarDragged(object virtualListScroll)
         {
-            if (virtualListScroll == null || scrollProvidersField == null || scrollBarProviderType == null)
+            if (virtualListScroll == null || readScrollProviders == null || scrollBarProviderType == null)
                 return false;
-            if (!(scrollProvidersField.GetValue(virtualListScroll) is IList providers))
+            if (!(readScrollProviders(virtualListScroll) is IList providers))
                 return false;
             for (int i = 0; i < providers.Count; i++)
             {
@@ -1023,11 +1034,11 @@ namespace PerformanceImprove.LoadCleanup
 
         private static bool ScrollUpdatedPrefix(object __instance, ref bool __result)
         {
-            if (!Enabled || !RuntimeOn || __instance == null || scrollValueUpdatedField == null)
+            if (!Enabled || !RuntimeOn || __instance == null || readScrollValueUpdated == null)
                 return true;
             try
             {
-                bool updated = (bool)scrollValueUpdatedField.GetValue(__instance);
+                bool updated = readScrollValueUpdated(__instance);
                 if (!ShouldSkipStationaryScrollUpdate(Enabled, RuntimeOn, updated))
                     return true;
 
@@ -1046,7 +1057,7 @@ namespace PerformanceImprove.LoadCleanup
 
         private static bool UpdateScrollValuePrefix(object __instance, ref bool __result)
         {
-            if (!Enabled || !RuntimeOn || __instance == null || scrollProvidersField == null)
+            if (!Enabled || !RuntimeOn || __instance == null || readScrollProviders == null)
                 return true;
             try
             {
@@ -1085,14 +1096,14 @@ namespace PerformanceImprove.LoadCleanup
         private static bool SetContentPositionPrefix(object __instance, float position)
         {
             if (!Enabled || !RuntimeOn || __instance == null ||
-                scrollContentField == null || scrollSettingsField == null || getVector2FromFloat == null)
+                readScrollContent == null || readScrollSettings == null || getVector2FromFloat == null)
             {
                 return true;
             }
             try
             {
-                RectTransform content = scrollContentField.GetValue(__instance) as RectTransform;
-                object settings = scrollSettingsField.GetValue(__instance);
+                RectTransform content = readScrollContent(__instance) as RectTransform;
+                object settings = readScrollSettings(__instance);
                 if (content == null || settings == null) return true;
 
                 Vector2 anchor = new Vector2(0f, 1f);
@@ -1119,16 +1130,16 @@ namespace PerformanceImprove.LoadCleanup
         private static void UpdateUsuallyPrefix(object __instance)
         {
             if (!Enabled || !RuntimeOn || __instance == null ||
-                walkerBufferField == null || walkerLayoutEngineField == null || isInFieldOfViewFast == null)
+                readWalkerBuffer == null || readWalkerLayoutEngine == null || isInFieldOfViewFast == null)
             {
                 return;
             }
 
             try
             {
-                if (!(walkerBufferField.GetValue(__instance) is IList buffer) || buffer.Count == 0)
+                if (!(readWalkerBuffer(__instance) is IList buffer) || buffer.Count == 0)
                     return;
-                object engine = walkerLayoutEngineField.GetValue(__instance);
+                object engine = readWalkerLayoutEngine(__instance);
                 if (engine == null) return;
                 int removed = FilterVisibleBufferEntries(buffer, engine, isInFieldOfViewFast);
                 if (removed > 0)
@@ -1285,16 +1296,16 @@ namespace PerformanceImprove.LoadCleanup
                     Type levelUpInfoType = AccessTools.TypeByName("Kingmaker.UI.MVVM._VM.Tooltip.Templates.LevelUpInformation");
                     classInfoType = AccessTools.TypeByName("Kingmaker.UI.MVVM._VM.Tooltip.Templates.ClassInformation");
                     classBuildInfoType = AccessTools.TypeByName("Kingmaker.UI.MVVM._VM.Tooltip.Templates.ClassBuildInformation");
-                    tooltipLevelUpInfoField = tooltipLevelUpType == null ? null : AccessTools.Field(tooltipLevelUpType, "LevelupInfo");
-                    levelUpInfoUnitField = levelUpInfoType == null ? null : AccessTools.Field(levelUpInfoType, "Unit");
-                    levelUpInfoStateField = levelUpInfoType == null ? null : AccessTools.Field(levelUpInfoType, "LevelUpState");
-                    levelUpInfoParentSelField = levelUpInfoType == null ? null : AccessTools.Field(levelUpInfoType, "ParentFeatureSelection");
-                    classInfoClassField = classInfoType == null ? null : AccessTools.Field(classInfoType, "Class");
-                    classInfoArchetypeField = classInfoType == null ? null : AccessTools.Field(classInfoType, "Archetype");
-                    classInfoLevelField = classInfoType == null ? null : AccessTools.Field(classInfoType, "ClassLevel");
-                    classInfoPrereqDoneField = classInfoType == null ? null : AccessTools.Field(classInfoType, "PrerequisitesDone");
-                    classBuildInfoControllerField = classBuildInfoType == null ? null : AccessTools.Field(classBuildInfoType, "LevelUpController");
-                    classBuildInfoShowAutoField = classBuildInfoType == null ? null : AccessTools.Field(classBuildInfoType, "ShowAutoLevelup");
+                    readTooltipLevelUpInfo = tooltipLevelUpType == null ? null : FieldReader<object>(tooltipLevelUpType, "LevelupInfo");
+                    readLevelUpInfoUnit = levelUpInfoType == null ? null : FieldReader<object>(levelUpInfoType, "Unit");
+                    readLevelUpInfoState = levelUpInfoType == null ? null : FieldReader<object>(levelUpInfoType, "LevelUpState");
+                    readLevelUpInfoParentSel = levelUpInfoType == null ? null : FieldReader<object>(levelUpInfoType, "ParentFeatureSelection");
+                    readClassInfoClass = classInfoType == null ? null : FieldReader<object>(classInfoType, "Class");
+                    readClassInfoArchetype = classInfoType == null ? null : FieldReader<object>(classInfoType, "Archetype");
+                    readClassInfoLevel = classInfoType == null ? null : FieldReader<int?>(classInfoType, "ClassLevel");
+                    readClassInfoPrereqDone = classInfoType == null ? null : FieldReader<bool>(classInfoType, "PrerequisitesDone");
+                    readClassBuildInfoController = classBuildInfoType == null ? null : FieldReader<object>(classBuildInfoType, "LevelUpController");
+                    readClassBuildInfoShowAuto = classBuildInfoType == null ? null : FieldReader<bool>(classBuildInfoType, "ShowAutoLevelup");
 
                     if (setTemplate != null &&
                         infoSectionTooltipField != null &&
@@ -1529,10 +1540,10 @@ namespace PerformanceImprove.LoadCleanup
         private static bool AreSameLevelUpClassTemplate(object existingTemplate, object newTemplate)
         {
             if (existingTemplate == null || newTemplate == null ||
-                tooltipLevelUpType == null || classInfoType == null || tooltipLevelUpInfoField == null ||
-                levelUpInfoUnitField == null || levelUpInfoStateField == null || levelUpInfoParentSelField == null ||
-                classInfoClassField == null || classInfoArchetypeField == null ||
-                classInfoLevelField == null || classInfoPrereqDoneField == null)
+                tooltipLevelUpType == null || classInfoType == null || readTooltipLevelUpInfo == null ||
+                readLevelUpInfoUnit == null || readLevelUpInfoState == null || readLevelUpInfoParentSel == null ||
+                readClassInfoClass == null || readClassInfoArchetype == null ||
+                readClassInfoLevel == null || readClassInfoPrereqDone == null)
             {
                 return false;
             }
@@ -1542,35 +1553,35 @@ namespace PerformanceImprove.LoadCleanup
             if (typeA != typeB || !tooltipLevelUpType.IsInstanceOfType(existingTemplate))
                 return false;
 
-            object infoA = tooltipLevelUpInfoField.GetValue(existingTemplate);
-            object infoB = tooltipLevelUpInfoField.GetValue(newTemplate);
+            object infoA = readTooltipLevelUpInfo(existingTemplate);
+            object infoB = readTooltipLevelUpInfo(newTemplate);
             if (infoA == null || infoB == null || !classInfoType.IsInstanceOfType(infoA) || !classInfoType.IsInstanceOfType(infoB))
                 return false;
 
             bool isBuildA = classBuildInfoType != null && classBuildInfoType.IsInstanceOfType(infoA);
             bool isBuildB = classBuildInfoType != null && classBuildInfoType.IsInstanceOfType(infoB);
-            object ctrlA = isBuildA && classBuildInfoControllerField != null ? classBuildInfoControllerField.GetValue(infoA) : null;
-            object ctrlB = isBuildB && classBuildInfoControllerField != null ? classBuildInfoControllerField.GetValue(infoB) : null;
-            bool showAutoA = isBuildA && classBuildInfoShowAutoField != null && (bool)classBuildInfoShowAutoField.GetValue(infoA);
-            bool showAutoB = isBuildB && classBuildInfoShowAutoField != null && (bool)classBuildInfoShowAutoField.GetValue(infoB);
+            object ctrlA = isBuildA && readClassBuildInfoController != null ? readClassBuildInfoController(infoA) : null;
+            object ctrlB = isBuildB && readClassBuildInfoController != null ? readClassBuildInfoController(infoB) : null;
+            bool showAutoA = isBuildA && readClassBuildInfoShowAuto != null && readClassBuildInfoShowAuto(infoA);
+            bool showAutoB = isBuildB && readClassBuildInfoShowAuto != null && readClassBuildInfoShowAuto(infoB);
 
             return AreClassTooltipIdentitiesEqual(
                 typeA,
                 typeB,
-                classInfoClassField.GetValue(infoA),
-                classInfoClassField.GetValue(infoB),
-                classInfoArchetypeField.GetValue(infoA),
-                classInfoArchetypeField.GetValue(infoB),
-                classInfoLevelField.GetValue(infoA) as int?,
-                classInfoLevelField.GetValue(infoB) as int?,
-                (bool)classInfoPrereqDoneField.GetValue(infoA),
-                (bool)classInfoPrereqDoneField.GetValue(infoB),
-                levelUpInfoUnitField.GetValue(infoA),
-                levelUpInfoUnitField.GetValue(infoB),
-                levelUpInfoStateField.GetValue(infoA),
-                levelUpInfoStateField.GetValue(infoB),
-                levelUpInfoParentSelField.GetValue(infoA),
-                levelUpInfoParentSelField.GetValue(infoB),
+                readClassInfoClass(infoA),
+                readClassInfoClass(infoB),
+                readClassInfoArchetype(infoA),
+                readClassInfoArchetype(infoB),
+                readClassInfoLevel(infoA),
+                readClassInfoLevel(infoB),
+                readClassInfoPrereqDone(infoA),
+                readClassInfoPrereqDone(infoB),
+                readLevelUpInfoUnit(infoA),
+                readLevelUpInfoUnit(infoB),
+                readLevelUpInfoState(infoA),
+                readLevelUpInfoState(infoB),
+                readLevelUpInfoParentSel(infoA),
+                readLevelUpInfoParentSel(infoB),
                 isBuildA,
                 isBuildB,
                 ctrlA,

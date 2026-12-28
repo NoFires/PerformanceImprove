@@ -155,6 +155,9 @@ internal static class Program
             LoadGuardChecks.VerifySaveHook(Check);
             RankingChecks.Run(Check);
             PreviewChecks.Run(Check);
+            SpellbookBufferChecks.Run(Check);
+            ControllerChecks.Run(Check);
+            SkeletonChecks.Run(Check);
             ProbeChecks.Run(Check);
             CacheChecks.Run(Check);
             PlaceholderChecks.Run(Check);
@@ -888,6 +891,7 @@ internal static class Program
             RunFastBlueprintLoadingChecks(gamePath);
             RunSaveGcAndDistantProbeChecks(gamePath);
             RunFastFontRenderingChecks(managed);
+            UiAllocationChecks.Run(Check);
 
             Console.WriteLine(checks + " checks passed");
             return 0;

@@ -250,7 +250,14 @@ namespace PerformanceImprove.LoadCleanup
         internal static void Tick()
         {
             FastReflectionBake.Tick();
-            FastFontRendering.Tick();
+            var budget = BackgroundBudget.Current;
+            if (budget == null) FastFontRendering.Tick();
+            else if (FastFontRendering.PendingGlyphs > 0 && budget.Allow())
+            {
+                long start = System.Diagnostics.Stopwatch.GetTimestamp();
+                FastFontRendering.Tick();
+                budget.Spent((System.Diagnostics.Stopwatch.GetTimestamp() - start) * 1000d / System.Diagnostics.Stopwatch.Frequency);
+            }
             LazyPlaceholderLevelUp.Tick();
         }
 
@@ -409,7 +416,8 @@ namespace PerformanceImprove.LoadCleanup
             DeadCorpseCleanup.OnLoadArea(targetArea, saveInfo);
 
             // WhenAreaIsUnloaded may run an autosave between the two cleanups.
-            if (forceUnload || autoSaveMode == AutoSaveMode.WhenAreaIsUnloaded)
+            if (forceUnload || autoSaveMode == AutoSaveMode.WhenAreaIsUnloaded ||
+                (MonitorGrowth && BackgroundBudget.UnderPressure(refresh: true)))
             {
                 growth = default;
                 State.BeginPasses(false, false);

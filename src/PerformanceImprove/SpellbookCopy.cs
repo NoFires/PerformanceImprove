@@ -22,18 +22,21 @@ namespace PerformanceImprove
         private static volatile bool enabled;
         private static bool matched;
         private const int KnownIndexThreshold = 128;
+        private const int MaxReusableSpells = 1024;
         private const int SpecialIndexThreshold = 64;
         internal static long Skipped;
         internal static long IndexHits;
         [ThreadStatic] private static ReplayIndex current;
+        [ThreadStatic] private static Dictionary<BlueprintAbility, AbilityData> spare;
 
-        private sealed class ReplayIndex
+        internal sealed class ReplayIndex
         {
             internal readonly ReplayIndex Previous;
             internal readonly UnitEntityData Target;
             private List<AbilityData> list;
             private int version;
             private Dictionary<BlueprintAbility, AbilityData> first;
+            private bool oversized;
             internal BlueprintAbility NativeSpell;
             internal object NativePredicate;
             internal Dictionary<List<BlueprintAbility>, (int Version, HashSet<BlueprintAbility> Set)> Special;
@@ -52,9 +55,18 @@ namespace PerformanceImprove
                     first?.Clear();
                     return false;
                 }
-                if (first == null) first = new Dictionary<BlueprintAbility, AbilityData>(known.Count);
+                if (first == null)
+                {
+                    if (Previous == null && Main.RuntimeOptimizations && known.Count <= MaxReusableSpells)
+                    {
+                        first = spare;
+                        spare = null;
+                    }
+                    first ??= new Dictionary<BlueprintAbility, AbilityData>(known.Count);
+                }
                 if (first.Count == 0)
                 {
+                    oversized |= known.Count > MaxReusableSpells;
                     // Reverse assignment keeps the same first match as AddKnown, even for temporary entries.
                     for (int i = known.Count - 1; i >= 0; i--)
                     {
@@ -63,6 +75,15 @@ namespace PerformanceImprove
                     }
                 }
                 return first.TryGetValue(spell, out result);
+            }
+
+            internal void Release()
+            {
+                // Nested learn callbacks own separate indexes. Never pool a list, spell, owner or replay scope.
+                if (Previous != null || first == null || oversized || !enabled || !Main.RuntimeOptimizations) return;
+                first.Clear();
+                spare = first;
+                first = null;
             }
         }
 
@@ -152,22 +173,30 @@ namespace PerformanceImprove
             return cache.Set.Contains(spell);
         }
 
-        private static void BeginCopy(UnitEntityData __1, out ReplayIndex __state)
+        internal static void BeginCopy(UnitEntityData __1, out ReplayIndex __state)
         {
             __state = null;
+            if (!Main.RuntimeOptimizations) spare = null;
             if (enabled && listVersion != null && __1?.PreviewOf.IsEmpty == false)
                 current = __state = new ReplayIndex(__1);
         }
 
-        private static void EndCopy(ReplayIndex __state)
+        internal static void EndCopy(ReplayIndex __state)
         {
-            if (__state != null && ReferenceEquals(current, __state)) current = __state.Previous;
+            if (__state == null || !ReferenceEquals(current, __state)) return;
+            current = __state.Previous;
+            __state.Release();
         }
 
-        internal static bool Toggle(bool value) { enabled = value; return true; }
+        internal static bool Toggle(bool value)
+        {
+            enabled = value;
+            if (!value) spare = null;
+            return true;
+        }
         internal static bool Unload()
         {
-            enabled = false;
+            Toggle(false);
             harmony?.UnpatchAll(Owner);
             harmony = null;
             return true;

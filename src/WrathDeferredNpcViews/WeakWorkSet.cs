@@ -6,7 +6,7 @@ namespace WrathDeferredNpcViews
 {
     internal sealed class WeakWorkSet<T> where T : class
     {
-        private sealed class State
+        internal sealed class State
         {
             internal readonly WeakReference<T> Target;
             internal bool Done;
@@ -14,6 +14,7 @@ namespace WrathDeferredNpcViews
             internal int Failures;
             internal double RetryAt;
             internal State(T target) { Target = new WeakReference<T>(target); }
+            internal bool Ready(double now, bool urgent) => !Done && (now >= RetryAt || (urgent && !UrgentRetryUsed));
         }
         private readonly ConditionalWeakTable<T, State> states = new ConditionalWeakTable<T, State>();
         private readonly List<State> pending = new List<State>();
@@ -28,9 +29,9 @@ namespace WrathDeferredNpcViews
             pending.Add(state);
             return true;
         }
-        internal bool Contains(T item) => item != null && states.TryGetValue(item, out var s) && !s.Done;
+        internal bool Contains(T item) => MayHavePending && item != null && states.TryGetValue(item, out var s) && !s.Done;
         internal bool Ready(T item, double now, bool urgent) =>
-            states.TryGetValue(item, out var s) && !s.Done && (now >= s.RetryAt || (urgent && !s.UrgentRetryUsed));
+            states.TryGetValue(item, out var s) && s.Ready(now, urgent);
         internal void Failed(T item, double now, bool urgent)
         {
             if (!states.TryGetValue(item, out var s)) return;
@@ -46,14 +47,15 @@ namespace WrathDeferredNpcViews
         internal void Complete(T item) { if (states.TryGetValue(item, out var s)) s.Done = true; }
         internal bool MayHavePending => pending.Count > 0;
         internal int PendingCount => Compact(null);
-        internal List<T> Snapshot(List<T> buffer = null)
+        internal List<T> Snapshot(List<T> buffer = null, List<State> liveStates = null)
         {
             if (buffer == null) buffer = new List<T>(pending.Count);
             else buffer.Clear();
-            Compact(buffer);
+            liveStates?.Clear();
+            Compact(buffer, liveStates);
             return buffer;
         }
-        private int Compact(List<T> buffer)
+        private int Compact(List<T> buffer, List<State> liveStates = null)
         {
             int live = 0;
             for (int i = 0; i < pending.Count; i++)
@@ -63,6 +65,7 @@ namespace WrathDeferredNpcViews
                 if (live != i) pending[live] = state;
                 live++;
                 buffer?.Add(target);
+                liveStates?.Add(state);
             }
             if (live < pending.Count) pending.RemoveRange(live, pending.Count - live);
             return live;

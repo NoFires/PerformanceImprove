@@ -35,6 +35,9 @@ internal static class Program
             Check(PartyBuffLayout.Required(false, 30, false) == 5 && PartyBuffLayout.Required(false, 30, true) == 30 &&
                 PartyBuffLayout.Required(true, 30, false) == 0 && PartyBuffLayout.Required(true, 30, true) == 30,
                 "collapse and expand size the party and pet widget pools");
+            RuntimeBudgetChecks.Run(Check);
+            GameplayChecks.Run(Check);
+            FrustumChecks.Run(Check);
             var tuned = new Configuration { SpellbookCopyFast = false, MerchantSaleCleanup = false, IncrementalGc = false,
                 Diagnostics = false, TextureWaitBurst = 3, Npc = new WrathDeferredNpcViews.Settings { PrewarmRadius = 92 } };
             PerformanceProfile.Apply(tuned, Preset.Conservative);
@@ -241,6 +244,9 @@ internal static class Program
             Check(legacyParsed.SpellbookCopyFast && legacyParsed.Diagnostics, "old settings preserve spellbook and diagnostic defaults");
             Check(!legacyParsed.FastProgressionPanel && !legacyParsed.DiagnosticsLightweight,
                 "legacy settings do not opt into experimental refresh or light diagnostics");
+            Check(legacyParsed.RuntimeOptimizations && legacyParsed.SharedFrameBudget &&
+                !legacyParsed.MainThreadDiagnostics && !legacyParsed.ReuseSkeletonJobs,
+                "legacy settings keep profiling and native skeleton reuse opt-in");
         }
         foreach (bool logging in new[] { false, true })
         {

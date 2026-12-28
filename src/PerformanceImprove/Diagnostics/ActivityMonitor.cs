@@ -11,6 +11,9 @@ namespace PerformanceImprove.Diagnostics
             internal FrameBucket Bucket;
             internal int Gc, UiUpdates;
             internal long Views, Levels;
+            internal long Allocated;
+            internal string Controller;
+            internal double ControllerMs;
             internal string Slowest, Stage;
         }
 
@@ -45,13 +48,15 @@ namespace PerformanceImprove.Diagnostics
             slowest = name;
         }
 
-        internal bool Frame(double time, double ms, FrameBucket bucket, int gc, long restored, long materialized, string stage = null)
+        internal bool Frame(double time, double ms, FrameBucket bucket, int gc, long restored, long materialized, string stage = null,
+            long allocated = -1, ControllerTimings controllers = null)
         {
             bool stalled = ms >= 100 && !double.IsInfinity(ms);
             if (stalled)
             {
                 if (Recent.Count == Recent.Capacity) Recent.RemoveAt(Recent.Count - 1);
                 Recent.Insert(0, new Stall { Time = time, Duration = ms, Bucket = bucket, Gc = gc,
+                    Allocated = allocated, Controller = controllers?.Peak?.Name, ControllerMs = controllers?.PeakMs ?? 0,
                     Views = Math.Max(0, restored - views), Levels = Math.Max(0, materialized - levels),
                     Slowest = slowest, PeakMs = peak, Stage = stage, UiUpdates = UiUpdates });
             }

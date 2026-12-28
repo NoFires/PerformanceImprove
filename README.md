@@ -1,15 +1,23 @@
-# PerformanceImprove (v0.10.0)
+# PerformanceImprove (v0.11.0)
 
 [![Game Version](https://img.shields.io/badge/WotR-2.7.0x-blue.svg)](https://store.steampowered.com/app/1184370/Pathfinder_Wrath_of_the_Righteous/)
 [![Mod Loader](https://img.shields.io/badge/Loader-UMM%20%2B%20Harmony-orange.svg)](https://www.nexusmods.com/site/mods/21)
-[![Status](https://img.shields.io/badge/Status-v0.10.0-brightgreen.svg)](#)
+[![Status](https://img.shields.io/badge/Status-v0.11.0-brightgreen.svg)](#)
 
 > **Shorter loading times, longer life. / 更短的加载时间，更长的寿命**
 
 PerformanceImprove is a Unity Mod Manager performance and diagnostic suite for *Pathfinder: Wrath of the Righteous*. Open the bilingual menu with `Ctrl + F10`. Updates preserve saved settings. Try Balanced for everyday play, or leave your custom settings in place.
 
 > [!NOTE]
-> **Back up your saves before installing.** Merchant and corpse cleanup can permanently remove items. The [0.10.0 checks](docs/verification-0.10.0.md) include a Drezen save and 50 enabled mods on game version 2.7.0x. The tavern defense still needs a suitable pre-battle save.
+> **Back up your saves before installing.** Merchant and corpse cleanup can permanently remove items. See the [0.11.0 checks](docs/verification-0.11.0.md) for tested saves, mod combinations and measurement limits.
+
+## What's new in 0.11.0
+
+- **Runtime optimizations** speed up fact lookups and reduce temporary allocations in class, buff and command queries, camera frustum checks, NPC scans and character UI. The new query patches yield to other Harmony owners on the same targets.
+- **Save loading** keeps the new area's NPC queue through scene cleanup and prepares actors needed by active animations under the loading screen.
+- **Shared frame budget** spreads optional prewarming over multiple frames. When available physical memory or commit headroom runs low, the memory guard keeps native cleanups and limits preloading.
+- **Main thread diagnostics** show CPU time, controller timings and long frames. Missing allocation samples stay marked as unavailable. Enable this option in detailed mode for comparisons.
+- **Skeleton job buffer reuse** is experimental and disabled by default. The game retains ownership of its native allocations.
 
 ## What's new in 0.10.0
 
@@ -68,9 +76,9 @@ These older measurements predate the 0.9.0 and 0.10.0 safety checks. They used a
 
 1. **Back up your saves** first:  
    `%UserProfile%\AppData\LocalLow\Owlcat Games\Pathfinder Wrath Of The Righteous\Saved Games`
-2. Drop `PerformanceImprove-0.10.0.zip` into [Unity Mod Manager](https://www.nexusmods.com/site/mods/21), or extract the `PerformanceImprove` folder into `<GameDirectory>/Mods/`.
+2. Drop `PerformanceImprove-0.11.0.zip` into [Unity Mod Manager](https://www.nexusmods.com/site/mods/21), or extract the `PerformanceImprove` folder into `<GameDirectory>/Mods/`.
 3. Remove any older standalone `WrathLifecycleFix`, `WrathDeferredNpcViews`, or `WrathPerformanceLab` folders if present.
-4. Launch the game, press `Ctrl + F10`, verify version **0.10.0**, and customize any toggles as desired (restart if changing `IncrementalGc` or startup mod optimizations).
+4. Launch the game, press `Ctrl + F10`, verify version **0.11.0**, and customize any toggles as desired (restart if changing `IncrementalGc` or startup mod optimizations).
 
 *   **Updating:** Overwrite the mod files, keeping `Mods/PerformanceImprove/Settings.xml`, `GcGuard.json`, and `Logs/` if you want to preserve settings and logs.
 *   **Uninstalling:** If you enabled `IncrementalGc`, uncheck it in UMM and click Save once before deleting `Mods/PerformanceImprove/` (so `boot.config` is cleaned up automatically).
@@ -79,14 +87,20 @@ These older measurements predate the 0.9.0 and 0.10.0 safety checks. They used a
 
 ## 🛠️ Validation & Bug Reporting
 
-*   The local release script `scripts/build-performance-improve.ps1` checks the NPC catalog against `blueprints.zip`, tests both Python tools, runs seven managed suites and verifies the ZIP manifest against the DLL, metadata and documentation. See the [validation notes](docs/verification-0.10.0.md) for prerequisites and in-game checks.
+*   The local release script `scripts/build-performance-improve.ps1` checks the NPC catalog against `blueprints.zip`, tests both Python tools, runs seven managed suites and verifies the ZIP manifest against the DLL, metadata and documentation. See the [validation notes](docs/verification-0.11.0.md) for prerequisites and in-game checks.
 *   Include the game and mod versions, reproduction steps, relevant settings and a log excerpt when reporting problems. Logs include the list of active mods.
 
 ---
 
 ## 🇨🇳 中文说明 / Chinese Overview
 
-**PerformanceImprove v0.10.0** 面向《开拓者：正义之怒》v2.7.0x。先备份存档，再用 UMM 安装。覆盖升级请保留 `Settings.xml`、`GcGuard.json` 和 `Logs/`。按 `Ctrl + F10` 打开[功能与安全说明](docs/performance-improve.md)中对应的开关。
+**PerformanceImprove v0.11.0** 面向《开拓者：正义之怒》v2.7.0x。先备份存档，再用 UMM 安装。覆盖升级请保留 `Settings.xml`、`GcGuard.json` 和 `Logs/`。按 `Ctrl + F10` 打开[功能与安全说明](docs/performance-improve.md)中对应的开关。
+
+### v0.11.0 变化
+
+- 默认优化职业、增益和指令查询，复用视锥平面、字体及法术书的临时缓冲区，减少 NPC 扫描的重复工作。其他 MOD 已修改的查询会单独跳过。
+- 远处 NPC、字体预热和后台补级共享帧预算。系统内存紧张时优先保留清理，战斗和对话所需的单位仍立即恢复。
+- 可选主线程诊断能查看 CPU 时间、控制器耗时和长帧。骨骼任务缓冲区复用属于实验功能，两项均默认关闭。详见[测量方法](docs/diagnostics-log.md)和[验证记录](docs/verification-0.11.0.md)。
 
 ### v0.10.0 变化
 

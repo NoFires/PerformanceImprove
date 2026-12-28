@@ -10,6 +10,7 @@ using NpcViews = WrathDeferredNpcViews.Main;
 using MerchantCleanup = PerformanceImprove.Merchant.Main;
 using LoadFeature = PerformanceImprove.LoadCleanup.Main;
 using ModRanking = PerformanceImprove.Diagnostics.ModRanking;
+using PerformanceImprove.Runtime;
 
 namespace PerformanceImprove
 {
@@ -20,6 +21,10 @@ namespace PerformanceImprove
         public bool MerchantSaleCleanup = true;
         public bool Diagnostics = true;
         public bool DiagnosticsLightweight = false;
+        public bool MainThreadDiagnostics = false;
+        public bool RuntimeOptimizations = true;
+        public bool SharedFrameBudget = true;
+        public bool ReuseSkeletonJobs = false;
         public bool ModTimings = false;
         public bool AdaptiveNpcWarmup = true;
         public bool NpcDetails = false;
@@ -87,6 +92,27 @@ namespace PerformanceImprove
         private static Configuration configuration;
         private static FeatureGroup features;
         private static Diagnostics.ProbeHost diagnostics;
+        internal static bool RuntimeOptimizations { get; set; }
+        internal static bool SkeletonRequested => configuration?.ReuseSkeletonJobs == true;
+        private static bool pendingGameplay;
+        private static bool pendingSkeleton;
+
+        internal static void ApplyRuntimeSettings()
+        {
+            RuntimeOptimizations = configuration.RuntimeOptimizations;
+            pendingGameplay = RuntimeOptimizations;
+            pendingSkeleton = configuration.ReuseSkeletonJobs;
+            if (!pendingSkeleton) SkeletonBuffer.Enabled = false;
+            NpcViews.RuntimeOptimizations = RuntimeOptimizations;
+            BackgroundBudget.Configure(configuration.SharedFrameBudget);
+        }
+
+        private static void DisableRuntime()
+        {
+            pendingGameplay = pendingSkeleton = false;
+            SkeletonBuffer.Enabled = RuntimeOptimizations = NpcViews.RuntimeOptimizations = false;
+            BackgroundBudget.Configure(false);
+        }
 
         internal static bool AnyLoadFeatureEnabled(Configuration config) =>
             config != null && (config.SkipDuplicateLoadCleanup || config.SkipFirstCleanupOnSaveLoad ||
@@ -109,6 +135,7 @@ namespace PerformanceImprove
                 configuration = UnityModManager.ModSettings.Load<Configuration>(entry);
                 configuration.UiLanguage = UiLanguage.Normalize(configuration.UiLanguage);
                 configuration.Npc = configuration.Npc ?? new WrathDeferredNpcViews.Settings();
+                ApplyRuntimeSettings();
                 GcTuning.Main.Initialize(entry, configuration);
                 WrathDeferredNpcViews.NpcDiagnostics.Enabled = configuration.NpcDetails;
                 LoadFeature.MonitorGrowth = configuration.MemoryGrowthGuard;
@@ -125,7 +152,7 @@ namespace PerformanceImprove
                 LoadFeature.ConfigureFastBlueprintLoading(configuration.FastBlueprintLoading);
                 LoadFeature.ConfigureDistantReflectionBake(configuration.DeferDistantReflectionProbes);
                 diagnostics = new Diagnostics.ProbeHost(entry, configuration.DiagnosticsSampleSeconds, configuration.DiagnosticsMaxMegabytes)
-                { Lightweight = configuration.DiagnosticsLightweight };
+                { Lightweight = configuration.DiagnosticsLightweight, MainThreadDiagnostics = configuration.MainThreadDiagnostics };
                 bool SetDiagnostics(bool value)
                 {
                     if (value) diagnostics.SkipKnownReadd = features.Spellbook.Active;
@@ -146,13 +173,31 @@ namespace PerformanceImprove
                 entry.OnToggle = Toggle;
                 entry.OnUnload = _ =>
                 {
-                    if (!features.Unload() || !ModRanking.Stop()) return false;
+                    if (!features.Unload()) return false;
+                    DisableRuntime();
+                    if (!ModRanking.Stop() || !GameplayOptimizer.Unload() || !FrustumBuffer.Unload() || !SkeletonBuffer.Unload())
+                        return false;
                     WrathDeferredNpcViews.NpcDiagnostics.Enabled = false;
                     GcTuning.Main.Unload();
                     return true;
                 };
                 entry.OnUpdate = (_, delta) =>
                 {
+                    if (!features.Enabled) return;
+                    if (pendingGameplay)
+                    {
+                        // Let every UMM entry finish installing its own Harmony patches first.
+                        pendingGameplay = false;
+                        try { GameplayOptimizer.Install(entry); }
+                        catch (Exception ex) { entry.Logger.LogException(ex); }
+                        FrustumBuffer.Install(entry);
+                    }
+                    if (pendingSkeleton)
+                    {
+                        pendingSkeleton = false;
+                        SkeletonBuffer.Enabled = SkeletonBuffer.Install(entry);
+                    }
+                    BackgroundBudget.Current?.Begin(Time.unscaledDeltaTime * 1000.0, BackgroundBudget.UnderPressure());
                     features.Tick(delta);
                     if (ModRanking.Active) ModRanking.Tick();
                     if (configuration.DebugReloadAreaKey && Input.GetKeyDown(KeyCode.F11))
@@ -168,6 +213,7 @@ namespace PerformanceImprove
             }
             catch (Exception ex)
             {
+                DisableRuntime();
                 GcTuning.Main.Unload();
                 features?.Unload();
                 ModRanking.Stop();
@@ -244,8 +290,10 @@ namespace PerformanceImprove
 
         private static bool Toggle(UnityModManager.ModEntry _, bool value)
         {
+            if (value) ApplyRuntimeSettings();
             bool result = value ? EnableFeatures() : features.Disable(ModRanking.Stop);
             if (value && !result) ModRanking.Stop();
+            if (!features.Enabled) DisableRuntime();
             if (result) GcTuning.Main.OnToggleMod(value, configuration);
             ReportErrors(); return result;
         }
