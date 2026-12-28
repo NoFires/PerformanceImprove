@@ -35,6 +35,7 @@ internal static class Program
             Check(PartyBuffLayout.Required(false, 30, false) == 5 && PartyBuffLayout.Required(false, 30, true) == 30 &&
                 PartyBuffLayout.Required(true, 30, false) == 0 && PartyBuffLayout.Required(true, 30, true) == 30,
                 "collapse and expand size the party and pet widget pools");
+            PartyBuffChecks.Run(Check);
             RuntimeBudgetChecks.Run(Check);
             GameplayChecks.Run(Check);
             FrustumChecks.Run(Check);

@@ -27,7 +27,6 @@ namespace PerformanceImprove
         private static AccessTools.FieldRef<View, RectTransform> main, drawer;
         private static AccessTools.FieldRef<View, OwlcatSelectable> trigger;
         private static Func<View, UnitBuffPartVM> model;
-        private static Func<BuffPCView, BuffVM> bound;
         private static Action<View> clear, draw;
         private static Action<Pet> petDraw;
         private static readonly List<WeakReference<View>> tracked = new List<WeakReference<View>>();
@@ -55,8 +54,9 @@ namespace PerformanceImprove
                 drawer = AccessTools.FieldRefAccess<View, RectTransform>("m_AdditionalContainer");
                 trigger = AccessTools.FieldRefAccess<View, OwlcatSelectable>("m_AdditionalTrigger");
                 model = (Func<View, UnitBuffPartVM>)AccessTools.PropertyGetter(typeof(View), "ViewModel").CreateDelegate(typeof(Func<View, UnitBuffPartVM>));
-                bound = (Func<BuffPCView, BuffVM>)AccessTools.PropertyGetter(typeof(BuffPCView), "ViewModel").CreateDelegate(typeof(Func<BuffPCView, BuffVM>));
-                clear = (Action<View>)Method(typeof(View), "Clear").CreateDelegate(typeof(Action<View>));
+                var clearMethod = Method(typeof(View), "Clear");
+                clear = (Action<View>)clearMethod.CreateDelegate(typeof(Action<View>));
+                harmony.Patch(clearMethod, prefix: Hook(nameof(BeforeClear)));
                 var normal = Method(typeof(View), "DrawBuffs");
                 var pet = Method(typeof(Pet), "DrawBuffs");
                 harmony.Patch(normal, prefix: Hook(nameof(Render)));
@@ -110,6 +110,18 @@ namespace PerformanceImprove
             if (view is Pet p) petDraw(p); else draw(view);
         }
 
+        // Clear also runs on collection reset and view destruction, outside Render.
+        private static void BeforeClear(View __instance) => UnbindFrom(widgets(__instance), 0);
+
+        internal static void UnbindFrom(List<BuffPCView> list, int first)
+        {
+            // BuffPCView is not an IWidget. Returning it to the pool does not remove subscriptions.
+            for (int i = list.Count - 1; i >= first; i--) list[i]?.Unbind();
+        }
+
+        // Same VM, different visual state: other mods refresh suppression in BindViewImplementation.
+        internal static void BindVisible(BuffPCView widget, BuffVM row) => widget.Bind(row);
+
         private static bool Render(View __instance)
         {
             var v = __instance;
@@ -130,6 +142,7 @@ namespace PerformanceImprove
                 if (!overflow && extra.gameObject.activeSelf) extra.gameObject.SetActive(false);
                 int need = PartyBuffLayout.Required(pet, rows.Count, extra.gameObject.activeSelf);
                 var list = widgets(v);
+                UnbindFrom(list, need);
                 while (list.Count > need)
                 {
                     int last = list.Count - 1;
@@ -147,7 +160,7 @@ namespace PerformanceImprove
                         int previous = list[i - 1].transform.GetSiblingIndex();
                         if (widget.transform.GetSiblingIndex() < previous) widget.transform.SetSiblingIndex(previous);
                     }
-                    if (!ReferenceEquals(bound(widget), rows[i])) widget.Bind(rows[i]);
+                    BindVisible(widget, rows[i]);
                 }
                 return false;
             }
