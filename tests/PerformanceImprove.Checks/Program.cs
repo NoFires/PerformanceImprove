@@ -80,6 +80,10 @@ internal static class Program
             Check(!group.Disable() && group.FriendlyAuraScans.Active && calls.SequenceEqual(new[] { "npc:False" }),
                 "NPC disable refusal never detaches aura scans");
             npc.FailDisable = false;
+            calls.Clear();
+            Check(!group.Disable(() => false) && group.FriendlyAuraScans.Active && group.Npc.Active &&
+                calls.SequenceEqual(new[] { "npc:False", "life:False", "aura:False", "aura:True", "life:True", "npc:True" }),
+                "dispatcher refusal restores aura scans and the original active slots");
             calls.Clear(); npc.FailUnload = true;
             Check(!group.Unload() && group.Lifecycle.Active && calls.SequenceEqual(new[] { "npc:unload" }), "NPC unload refusal preserves remaining host");
             Check(group.Enabled && group.FriendlyAuraScans.Active && group.FriendlyAuraScans.Initialized,

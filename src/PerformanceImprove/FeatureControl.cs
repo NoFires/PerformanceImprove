@@ -71,13 +71,19 @@ namespace PerformanceImprove
         internal bool Disable(Func<bool> stopDispatcher = null)
         {
             // Restore models first and keep observing until teardown finishes.
-            var slots = new[] { Npc, Merchant, LoadCleanup, Lifecycle, FriendlyAuraScans, Spellbook, Progression, Diagnostics };
+            var slots = new[] { Npc, Merchant, LoadCleanup, Lifecycle, Spellbook, Progression, Diagnostics };
             int stopped = 0;
+            bool restoreScans = false;
             foreach (var slot in slots)
             {
                 if (slot?.Active != true) continue;
                 if (!slot.Set(false)) return RollBack();
                 slots[stopped++] = slot;
+            }
+            if (FriendlyAuraScans.Active)
+            {
+                if (!FriendlyAuraScans.Set(false)) return RollBack();
+                restoreScans = true;
             }
             if (stopDispatcher?.Invoke() == false) return RollBack();
             Enabled = false;
@@ -85,6 +91,7 @@ namespace PerformanceImprove
 
             bool RollBack()
             {
+                if (restoreScans) FriendlyAuraScans.Set(true);
                 // The new session header must see the restored spellbook patch.
                 bool reopenLog = stopped > 0 && slots[stopped - 1] == Diagnostics;
                 if (reopenLog) stopped--;
@@ -96,8 +103,8 @@ namespace PerformanceImprove
         internal bool Unload()
         {
             if (!Npc.Unload() || !(Merchant?.Unload() ?? true) || !(LoadCleanup?.Unload() ?? true) || !Lifecycle.Unload()) return false;
-            if (!FriendlyAuraScans.Unload()) return false;
             if (Spellbook?.Unload() == false || Progression?.Unload() == false || Diagnostics?.Unload() == false) return false;
+            if (!FriendlyAuraScans.Unload()) return false;
             Enabled = false; return true;
         }
         internal void Tick(float delta) { if (Enabled) { Lifecycle.Tick(delta); Npc.Tick(delta); Merchant?.Tick(delta); LoadCleanup?.Tick(delta); Diagnostics?.Tick(delta); } }
