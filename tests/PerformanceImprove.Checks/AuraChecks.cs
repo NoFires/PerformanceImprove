@@ -78,32 +78,48 @@ internal static class AuraChecks
         List<Unit> Select(params Unit[] occupants) =>
             Aura.SelectCandidates(state, native, occupants, true, (keep, unit) => keep);
 
-        state.EnterScan();
-        var list = Select(u1, u2, u2);
-        check(ReferenceEquals(list, state.Candidates) && !state.CanReuseBuffers,
-            "the outer scan borrows its candidate list through enumeration");
-        using (var outer = list.GetEnumerator())
+        // Exercise the game's pool in this standalone harness, including recycling.
+        var previous = Owlcat.Runtime.Core.Utils.UnityThreadHolder.UnityThread;
+        Owlcat.Runtime.Core.Utils.UnityThreadHolder.UnityThread = System.Threading.Thread.CurrentThread;
+        try
         {
-            check(outer.MoveNext() && ReferenceEquals(outer.Current, u1), "native candidates come first");
-            state.EnterScan();
-            var inner = Select(u1, u3, u3);
-            check(!ReferenceEquals(inner, list) && inner.SequenceEqual(new[] { u1, u3 }) &&
-                state.Seen.SetEquals(new[] { u1, u2 }), "reentry isolates both the list and the deduplication set");
-            state.ExitScan();
-            check(!state.CanReuseBuffers && ReferenceEquals(Select(u1), native),
-                "a second search cannot clear a list still borrowed by the outer scan");
-            check(outer.MoveNext() && ReferenceEquals(outer.Current, u2) && !outer.MoveNext(),
-                "the original enumerator finishes without invalidation or missing occupants");
+            check(ReferenceEquals(Select(u1), native), "a native hit needs no extra list");
+            var list = Select(u1, u2, u2);
+            check(!ReferenceEquals(list, native), "extra occupants use a separate result");
+            using (var outer = list.GetEnumerator())
+            {
+                check(outer.MoveNext() && ReferenceEquals(outer.Current, u1), "native candidates come first");
+                var inner = Select(u1, u3, u3);
+                check(!ReferenceEquals(inner, list) && inner.SequenceEqual(new[] { u1, u3 }),
+                    "nested scans get distinct lists from the pool");
+                check(ReferenceEquals(Select(u1), native), "nested native-only scan leaves the outer list alone");
+                check(outer.MoveNext() && ReferenceEquals(outer.Current, u2) && !outer.MoveNext(),
+                    "the original enumerator finishes without invalidation or missing occupants");
+            }
+            var nested = Aura.SelectCandidates(state, native, new[] { u2, u2 }, true, (keep, unit) =>
+            {
+                check(Select(u3).SequenceEqual(new[] { u1, u3 }), "nested merge uses independent scratch space");
+                return keep;
+            });
+            check(nested.SequenceEqual(new[] { u1, u2 }) && native.SequenceEqual(new[] { u1 }),
+                "reentry during filtering preserves deduplication and the native list");
+            var scratch = state.Seen;
+            try
+            {
+                Aura.SelectCandidates(state, native, new[] { u2 }, true, (keep, unit) => throw new InvalidOperationException());
+            }
+            catch (InvalidOperationException) { }
+            check(ReferenceEquals(state.Seen, scratch) && scratch.Count == 0, "exceptions release the scratch set");
+            Owlcat.Runtime.Core.Utils.TempList.Release();
+            var recycled = Select(u2);
+            check(ReferenceEquals(recycled, list) && recycled.SequenceEqual(new[] { u1, u2 }),
+                "the engine can reuse the cleared first list after release");
         }
-        state.ExitScan();
-
-        state.EnterScan();
-        state.EnterScan();
-        check(!ReferenceEquals(Select(u2), list), "reentry before the outer scan borrows also uses private storage");
-        state.ExitScan();
-        check(ReferenceEquals(Select(u3), list) && native.SequenceEqual(new[] { u1 }),
-            "next outer scan reuses the buffer without changing the native list");
-        state.ExitScan();
+        finally
+        {
+            Owlcat.Runtime.Core.Utils.TempList.Release();
+            Owlcat.Runtime.Core.Utils.UnityThreadHolder.UnityThread = previous;
+        }
     }
 
     private static void CheckShapes(Action<bool, string> check)
@@ -165,8 +181,8 @@ internal static class AuraChecks
             var info = Harmony.GetPatchInfo(update);
             check(info.Prefixes.Count(p => p.owner == owner) == 1 &&
                 info.Transpilers.Count(p => p.owner == owner) == 1 &&
-                info.Finalizers.Count(p => p.owner == owner) == 1,
-                "UpdateUnits has a scan guard, candidate rewrite and finalizer");
+                !info.Finalizers.Any(p => p.owner == owner),
+                "UpdateUnits needs only the scheduling prefix and candidate rewrite");
         }
         finally { Aura.Unload(); }
         check(!Harmony.HasAnyPatches(owner), "normal unload removes the scan and refresh hooks");

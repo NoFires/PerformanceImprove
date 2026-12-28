@@ -43,19 +43,6 @@ namespace PerformanceImprove
             private int last = -1;
             private bool combat;
             private int teleport;
-            private int activeDepth;
-            private bool borrowingCandidates;
-
-            // UpdateUnits enumerates the returned list after the transpiler helper returns.
-            internal bool CanReuseBuffers => activeDepth <= 1 && !borrowingCandidates;
-            internal void EnterScan() => activeDepth++;
-            internal void MarkBorrowed() => borrowingCandidates = true;
-            internal void ExitScan()
-            {
-                if (activeDepth > 0) activeDepth--;
-                if (activeDepth == 0) borrowingCandidates = false;
-            }
-
             internal bool Scan(int now, bool inCombat, BlueprintComponent[] components)
             {
                 if (teleport == teleportRevision && !AuraSchedule.Due(last, now, combat, inCombat)
@@ -72,8 +59,7 @@ namespace PerformanceImprove
                 last = -1;
                 return true;
             }
-            internal readonly List<Unit> Candidates = new List<Unit>();
-            internal readonly HashSet<Unit> Seen = new HashSet<Unit>();
+            internal HashSet<Unit> Seen = new HashSet<Unit>();
         }
         private static ConditionalWeakTable<Area, State> states = new ConditionalWeakTable<Area, State>();
         private const string Owner = "PerformanceImprove.FriendlyAuraScans";
@@ -106,7 +92,7 @@ namespace PerformanceImprove
 
                 // Check the search anchor before installing the dependent refresh hooks.
                 harmony.Patch(Method(typeof(Area), "UpdateUnits"), prefix: Hook(nameof(Due)),
-                    transpiler: Hook(nameof(ExpandSearch)), finalizer: Hook(nameof(AfterScan)));
+                    transpiler: Hook(nameof(ExpandSearch)));
                 if (failed)
                 {
                     string conflict = Conflict ?? "FriendlyAuraScans disabled due to patch conflict.";
@@ -187,26 +173,16 @@ namespace PerformanceImprove
             __instance.UpdateViewAndUnits();
         }
 
-        private static bool Due(Area __instance, ref bool __state)
+        private static bool Due(Area __instance)
         {
-            __state = false;
             try
             {
                 if (!Managed(__instance)) return true;
-                var s = states.GetOrCreateValue(__instance);
-                bool combat = Game.Instance.Player.IsInCombat;
-                if (!s.Scan(Time.frameCount, combat, __instance.Blueprint.ComponentsArray)) return false;
-                s.EnterScan();
-                __state = true;
+                return states.GetOrCreateValue(__instance).Scan(Time.frameCount,
+                    Game.Instance.Player.IsInCombat, __instance.Blueprint.ComponentsArray);
             }
             catch (Exception e) { Disable(e); }
             return true;
-        }
-
-        private static Exception AfterScan(Exception __exception, Area __instance, bool __state)
-        {
-            if (__state && __instance != null && states.TryGetValue(__instance, out var s)) s.ExitScan();
-            return __exception;
         }
 
         private static readonly Func<Area, Unit, bool> RetainOccupant = KeepOccupant;
@@ -227,27 +203,31 @@ namespace PerformanceImprove
         internal static List<Unit> SelectCandidates<TContext>(State state, List<Unit> native,
             IEnumerable<Unit> occupants, TContext context, Func<TContext, Unit, bool> retain)
         {
-            bool reuse = state.CanReuseBuffers;
-            var list = reuse ? state.Candidates : null;
-            var seen = reuse ? state.Seen : null;
-            if (reuse)
+            // Only the set is local to the merge. UpdateUnits keeps reading the result
+            // afterwards, so give it the same lifetime as FindUnitsInShape's native list.
+            var seen = state.Seen ?? new HashSet<Unit>();
+            state.Seen = null;
+            try
             {
-                list.Clear();
-                seen.Clear();
+                List<Unit> result = null;
                 foreach (var candidate in native) seen.Add(candidate);
+                foreach (var unit in occupants)
+                {
+                    if (!seen.Add(unit) || !retain(context, unit)) continue;
+                    if (result == null)
+                    {
+                        result = Owlcat.Runtime.Core.Utils.TempList.Get<Unit>();
+                        result.AddRange(native);
+                    }
+                    result.Add(unit);
+                }
+                return result ?? native;
             }
-            // Nested scans allocate their own collections only when needed.
-            foreach (var unit in occupants)
+            finally
             {
-                if (seen == null) seen = new HashSet<Unit>(native);
-                if (!seen.Add(unit) || !retain(context, unit)) continue;
-                if (list == null) list = new List<Unit>(native.Count + 4);
-                if (list.Count == 0) list.AddRange(native);
-                list.Add(unit);
+                seen.Clear();
+                state.Seen = seen;
             }
-            if (list == null || list.Count == 0) return native;
-            if (reuse) state.MarkBorrowed();
-            return list;
         }
 
         // Use the game's entry radius. Only an existing occupant gets a 5 ft exit margin.
