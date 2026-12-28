@@ -39,13 +39,17 @@ namespace PerformanceImprove
 
     internal sealed class FeatureGroup
     {
-        internal readonly FeatureSlot FriendlyAuraScans = new FeatureSlot(
-            FriendlyAuraScansPatch.Install, FriendlyAuraScansPatch.Toggle, FriendlyAuraScansPatch.Unload, _ => { });
+        internal readonly FeatureSlot FriendlyAuraScans;
         internal readonly FeatureSlot Lifecycle, Npc, Merchant, Diagnostics, LoadCleanup, Spellbook, Progression;
         internal bool Enabled { get; private set; }
         internal FeatureGroup(FeatureSlot lifecycle, FeatureSlot npc, FeatureSlot merchant = null, FeatureSlot diagnostics = null,
-            FeatureSlot loadCleanup = null, FeatureSlot spellbook = null, FeatureSlot progression = null)
-        { Lifecycle = lifecycle; Npc = npc; Merchant = merchant; Diagnostics = diagnostics; LoadCleanup = loadCleanup; Spellbook = spellbook; Progression = progression; }
+            FeatureSlot loadCleanup = null, FeatureSlot spellbook = null, FeatureSlot progression = null,
+            FeatureSlot friendlyAuraScans = null)
+        {
+            FriendlyAuraScans = friendlyAuraScans ?? new FeatureSlot(
+                FriendlyAuraScansPatch.Install, FriendlyAuraScansPatch.Toggle, FriendlyAuraScansPatch.Unload, _ => { });
+            Lifecycle = lifecycle; Npc = npc; Merchant = merchant; Diagnostics = diagnostics; LoadCleanup = loadCleanup; Spellbook = spellbook; Progression = progression;
+        }
         internal bool Enable(bool lifecycle, bool npc, bool merchant = false, bool diagnostics = false, bool loadCleanup = false,
             bool spellbook = false, bool progression = false)
         {
@@ -66,10 +70,8 @@ namespace PerformanceImprove
         }
         internal bool Disable(Func<bool> stopDispatcher = null)
         {
-            bool restoreScans = FriendlyAuraScans.Active;
-            if (restoreScans && !FriendlyAuraScans.Set(false)) return false;
             // Restore models first and keep observing until teardown finishes.
-            var slots = new[] { Npc, Merchant, LoadCleanup, Lifecycle, Spellbook, Progression, Diagnostics };
+            var slots = new[] { Npc, Merchant, LoadCleanup, Lifecycle, FriendlyAuraScans, Spellbook, Progression, Diagnostics };
             int stopped = 0;
             foreach (var slot in slots)
             {
@@ -87,15 +89,14 @@ namespace PerformanceImprove
                 bool reopenLog = stopped > 0 && slots[stopped - 1] == Diagnostics;
                 if (reopenLog) stopped--;
                 while (stopped > 0) slots[--stopped].Set(true);
-                if (restoreScans) FriendlyAuraScans.Set(true);
                 if (reopenLog) Diagnostics.Set(true);
                 return false;
             }
         }
         internal bool Unload()
         {
-            if (!FriendlyAuraScans.Unload()) return false;
             if (!Npc.Unload() || !(Merchant?.Unload() ?? true) || !(LoadCleanup?.Unload() ?? true) || !Lifecycle.Unload()) return false;
+            if (!FriendlyAuraScans.Unload()) return false;
             if (Spellbook?.Unload() == false || Progression?.Unload() == false || Diagnostics?.Unload() == false) return false;
             Enabled = false; return true;
         }

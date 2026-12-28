@@ -585,7 +585,8 @@ namespace PerformanceImprove
                 if (friendlyAuraScans != config.FriendlyAuraScans && (!features.Enabled || features.FriendlyAuraScans.Set(friendlyAuraScans)))
                     config.FriendlyAuraScans = friendlyAuraScans;
                 GUILayout.Label(L10n.Get("sec.runtime.aura_scans.hint", zh), hintStyle);
-                if (features.FriendlyAuraScans.Error != null) GUILayout.Label(features.FriendlyAuraScans.Error, errorStyle);
+                string auraError = FriendlyAuraScansPatch.Conflict ?? features.FriendlyAuraScans.Error;
+                if (auraError != null) GUILayout.Label(auraError, errorStyle);
                 GUILayout.Space(4f);
 
                 bool fastSpell = GUILayout.Toggle(config.SpellbookCopyFast, L10n.Get("sec.adv.spellbook_fast.label", zh));
