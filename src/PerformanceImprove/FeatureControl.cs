@@ -42,13 +42,22 @@ namespace PerformanceImprove
         internal readonly FeatureSlot FriendlyAuraScans;
         internal readonly FeatureSlot Lifecycle, Npc, Merchant, Diagnostics, LoadCleanup, Spellbook, Progression;
         internal bool Enabled { get; private set; }
-        internal FeatureGroup(FeatureSlot lifecycle, FeatureSlot npc, FeatureSlot merchant = null, FeatureSlot diagnostics = null,
-            FeatureSlot loadCleanup = null, FeatureSlot spellbook = null, FeatureSlot progression = null,
-            FeatureSlot friendlyAuraScans = null)
+        internal FeatureGroup(FeatureSlot lifecycle, FeatureSlot npc,
+            FeatureSlot merchant = null, FeatureSlot diagnostics = null,
+            FeatureSlot loadCleanup = null,
+            FeatureSlot friendlyAuraScans = null,
+            FeatureSlot spellbook = null,
+            FeatureSlot progression = null)
         {
+            Lifecycle = lifecycle;
+            Npc = npc;
+            Merchant = merchant;
+            Diagnostics = diagnostics;
+            LoadCleanup = loadCleanup;
             FriendlyAuraScans = friendlyAuraScans ?? new FeatureSlot(
                 FriendlyAuraScansPatch.Install, FriendlyAuraScansPatch.Toggle, FriendlyAuraScansPatch.Unload, _ => { });
-            Lifecycle = lifecycle; Npc = npc; Merchant = merchant; Diagnostics = diagnostics; LoadCleanup = loadCleanup; Spellbook = spellbook; Progression = progression;
+            Spellbook = spellbook;
+            Progression = progression;
         }
         internal bool Enable(bool lifecycle, bool npc, bool merchant = false, bool diagnostics = false, bool loadCleanup = false,
             bool spellbook = false, bool progression = false)
