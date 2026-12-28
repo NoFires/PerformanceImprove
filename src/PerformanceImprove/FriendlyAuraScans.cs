@@ -43,6 +43,18 @@ namespace PerformanceImprove
             private int last = -1;
             private bool combat;
             private int teleport;
+            private int activeDepth;
+            private bool borrowingCandidates;
+
+            // UpdateUnits enumerates the returned list after the transpiler helper returns.
+            internal bool CanReuseBuffers => activeDepth <= 1 && !borrowingCandidates;
+            internal void EnterScan() => activeDepth++;
+            internal void MarkBorrowed() => borrowingCandidates = true;
+            internal void ExitScan()
+            {
+                if (activeDepth > 0) activeDepth--;
+                if (activeDepth == 0) borrowingCandidates = false;
+            }
 
             internal bool Scan(int now, bool inCombat, BlueprintComponent[] components)
             {
@@ -92,17 +104,20 @@ namespace PerformanceImprove
                 ally = Expression.Lambda<Func<BlueprintAbilityAreaEffect, bool>>(
                     Expression.Equal(field, allies), bp).Compile();
 
+                // Check the search anchor before installing the dependent refresh hooks.
+                harmony.Patch(Method(typeof(Area), "UpdateUnits"), prefix: Hook(nameof(Due)),
+                    transpiler: Hook(nameof(ExpandSearch)), finalizer: Hook(nameof(AfterScan)));
+                if (failed)
+                {
+                    string conflict = Conflict ?? "FriendlyAuraScans disabled due to patch conflict.";
+                    Unload();
+                    Conflict = conflict;
+                    return false;
+                }
                 harmony.Patch(Method(typeof(AreaEffectsController), "HandlePartyTeleport", typeof(Kingmaker.View.AreaEnterPoint)),
                     prefix: Hook(nameof(BeforeTeleport)));
                 harmony.Patch(Method(typeof(Area), "HandleTimeChanged", typeof(float)), prefix: Hook(nameof(BeforeRound)));
-                harmony.Patch(Method(typeof(Area), "UpdateUnits"), prefix: Hook(nameof(Due)),
-                    transpiler: Hook(nameof(ExpandSearch)));
-                harmony.Patch(Method(typeof(Area), "ShouldUnitBeInside", typeof(Unit)),
-                    transpiler: Hook(nameof(ExtendShape)));
-                if (!failed) return true;
-                // A foreign wrapper was already present. Reject this feature only.
-                Unload();
-                return false;
+                return true;
             }
             catch
             {
@@ -125,7 +140,7 @@ namespace PerformanceImprove
         {
             if (failed) return;
             failed = true;
-            Debug.LogException(error);
+            Main.Log("FriendlyAuraScans disabled after error: " + error);
         }
 
         private static bool Living(Unit unit) => unit != null && unit.IsInGame && !unit.DestroyMark && unit.Descriptor?.State != null && !unit.Descriptor.State.IsDead;
@@ -134,8 +149,14 @@ namespace PerformanceImprove
             if (failed || area == null || !attached(area) || area.IsEnded || area.Blueprint == null) return false;
             var caster = area.Context?.MaybeCaster;
             return AuraSchedule.Eligible(ally(area.Blueprint), caster?.IsPlayerFaction == true, TacticalCombatHelper.IsActive)
-                && Living(caster) && Living(target(area)?.Unit) && !(area.View == null);
+                && Living(caster) && Living(target(area)?.Unit) && HasSupportedShape(area.View);
         }
+
+        // These shapes bypass View.Contains in ShouldUnitBeInside. AllArea has no shape.
+        internal static bool HasSupportedShape(AreaEffectView view) =>
+            view != null && ((view.Shape is ScriptZoneCylinder cylinder && cylinder != null) ||
+                             (view.Shape is ScriptZoneBox box && box != null));
+
         // UpdateUnit counts only this tick's movement. Unknown logic may override OnUnitMove too.
         private static bool NeedsMovement(BlueprintComponent[] components)
         {
@@ -166,18 +187,30 @@ namespace PerformanceImprove
             __instance.UpdateViewAndUnits();
         }
 
-        private static bool Due(Area __instance)
+        private static bool Due(Area __instance, ref bool __state)
         {
+            __state = false;
             try
             {
                 if (!Managed(__instance)) return true;
                 var s = states.GetOrCreateValue(__instance);
                 bool combat = Game.Instance.Player.IsInCombat;
-                return s.Scan(Time.frameCount, combat, __instance.Blueprint.ComponentsArray);
+                if (!s.Scan(Time.frameCount, combat, __instance.Blueprint.ComponentsArray)) return false;
+                s.EnterScan();
+                __state = true;
             }
             catch (Exception e) { Disable(e); }
             return true;
         }
+
+        private static Exception AfterScan(Exception __exception, Area __instance, bool __state)
+        {
+            if (__state && __instance != null && states.TryGetValue(__instance, out var s)) s.ExitScan();
+            return __exception;
+        }
+
+        private static readonly Func<Area, Unit, bool> RetainOccupant = KeepOccupant;
+        private static bool KeepOccupant(Area area, Unit unit) => Living(unit) && Within(area, unit);
 
         // Keep the native candidate list untouched. Only copy it when a previous
         // occupant near the edge is missing from the spatial search.
@@ -186,53 +219,46 @@ namespace PerformanceImprove
             try
             {
                 if (native == null || !Managed(area)) return native;
-                var state = states.GetOrCreateValue(area);
-                var list = state.Candidates;
-                var seen = state.Seen;
+                return SelectCandidates(states.GetOrCreateValue(area), native, area.InGameUnitsInside, area, RetainOccupant);
+            }
+            catch (Exception e) { Disable(e); return native; }
+        }
+
+        internal static List<Unit> SelectCandidates<TContext>(State state, List<Unit> native,
+            IEnumerable<Unit> occupants, TContext context, Func<TContext, Unit, bool> retain)
+        {
+            bool reuse = state.CanReuseBuffers;
+            var list = reuse ? state.Candidates : null;
+            var seen = reuse ? state.Seen : null;
+            if (reuse)
+            {
                 list.Clear();
                 seen.Clear();
                 foreach (var candidate in native) seen.Add(candidate);
-                foreach (var unit in area.InGameUnitsInside)
-                {
-                    if (!seen.Add(unit) || !Living(unit) || !Within(area, unit)) continue;
-                    if (list.Count == 0) list.AddRange(native);
-                    list.Add(unit);
-                }
-                return list.Count == 0 ? native : list;
             }
-            catch (Exception e) { Disable(e); return native; }
+            // Nested scans allocate their own collections only when needed.
+            foreach (var unit in occupants)
+            {
+                if (seen == null) seen = new HashSet<Unit>(native);
+                if (!seen.Add(unit) || !retain(context, unit)) continue;
+                if (list == null) list = new List<Unit>(native.Count + 4);
+                if (list.Count == 0) list.AddRange(native);
+                list.Add(unit);
+            }
+            if (list == null || list.Count == 0) return native;
+            if (reuse) state.MarkBorrowed();
+            return list;
         }
 
         // Use the game's entry radius. Only an existing occupant gets a 5 ft exit margin.
         private static bool Within(Area area, Unit unit) =>
             area.View.Shape.Contains(unit.Position, unit.Corpulence + 5f * 0.3048f);
 
-        private static bool Extended(bool original, Area area, Unit unit)
-        {
-            if (original) return true;
-            try
-            {
-                if (!Managed(area) || !Living(unit)) return false;
-                foreach (var current in area.InGameUnitsInside)
-                    if (current == unit) return Within(area, unit);
-            }
-            catch (Exception e) { Disable(e); }
-            return false;
-        }
-
-        internal static IEnumerable<CodeInstruction> ExpandSearch(IEnumerable<CodeInstruction> instructions) =>
-            InsertAfter(instructions, Method(typeof(EntityBoundsHelper), "FindUnitsInShape", typeof(IScriptZoneShape)),
-                nameof(Candidates), false);
-
-        internal static IEnumerable<CodeInstruction> ExtendShape(IEnumerable<CodeInstruction> instructions) =>
-            InsertAfter(instructions, Method(typeof(AreaEffectView), "Contains", typeof(Unit)), nameof(Extended), true);
-
-        // Later Harmony owners can rebuild either method outside Install(). If either anchor is
-        // missing or ambiguous, keep the incoming IL and make both hooks and the prefix inert.
-        private static IEnumerable<CodeInstruction> InsertAfter(IEnumerable<CodeInstruction> instructions,
-            MethodInfo targetCall, string helper, bool includeUnit)
+        // Later Harmony owners can rebuild UpdateUnits outside Install(). Preserve their IL on conflict.
+        internal static IEnumerable<CodeInstruction> ExpandSearch(IEnumerable<CodeInstruction> instructions)
         {
             if (failed) return instructions;
+            var targetCall = Method(typeof(EntityBoundsHelper), "FindUnitsInShape", typeof(IScriptZoneShape));
             var code = new List<CodeInstruction>(instructions);
             int at = -1, hits = 0;
             for (int i = 0; i < code.Count; i++)
@@ -241,11 +267,11 @@ namespace PerformanceImprove
             {
                 failed = true;
                 Conflict = $"FriendlyAuraScans disabled: {targetCall.DeclaringType.Name}.{targetCall.Name} matched {hits} times.";
+                Main.Log(Conflict);
                 return code;
             }
             code.Insert(++at, new CodeInstruction(OpCodes.Ldarg_0));
-            if (includeUnit) code.Insert(++at, new CodeInstruction(OpCodes.Ldarg_1));
-            code.Insert(++at, CodeInstruction.Call(typeof(FriendlyAuraScansPatch), helper));
+            code.Insert(++at, CodeInstruction.Call(typeof(FriendlyAuraScansPatch), nameof(Candidates)));
             return code;
         }
     }

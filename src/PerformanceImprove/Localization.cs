@@ -621,11 +621,11 @@ namespace PerformanceImprove
                     "Runs extra CharacterAtlasService updates while waiting on texture compression; pumped {0} times.")
             },
             {
-                "sec.runtime.aura_scans.label",
+                "sec.adv.aura_scans.label",
                 new Entry("降低友方光环扫描频率", "Throttle friendly aura scans")
             },
             {
-                "sec.runtime.aura_scans.hint",
+                "sec.adv.aura_scans.hint",
                 new Entry("常规扫描间隔为战斗 6 帧、脱战 20 帧。移动动作保留原频率，传送和回合结算及时刷新。已生效目标离开边界 5 英尺后移除。与 WrathTweaks 互斥。", "Scan every 6 frames in combat or 20 outside, except for movement actions, teleports and round resolution. Existing targets can stay up to 5 ft beyond the edge. Unavailable with WrathTweaks.")
             },
             {

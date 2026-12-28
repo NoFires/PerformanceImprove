@@ -62,36 +62,134 @@ internal static class AuraChecks
         check(!first.Scan(3, true, components) && first.PrepareRound(3) && first.Scan(3, true, components)
             && !first.PrepareRound(3), "refresh before a round even inside the throttle interval, without rescanning a fresh list");
 
-        CheckRewrite(check, "UpdateUnits", AccessTools.Method(typeof(EntityBoundsHelper), "FindUnitsInShape",
-            new[] { typeof(IScriptZoneShape) }), nameof(Search), Aura.ExpandSearch, "Candidates");
-        CheckRewrite(check, "ShouldUnitBeInside", AccessTools.Method(typeof(AreaEffectView), "Contains",
-            new[] { typeof(Unit) }), nameof(Contains), Aura.ExtendShape, "Extended");
+        CheckReentry(check);
+        CheckShapes(check);
+        CheckRewrite(check);
+        CheckInstallConflict(check);
+    }
+
+    private static void CheckReentry(Action<bool, string> check)
+    {
+        var state = new Aura.State();
+        var u1 = Blank<Unit>();
+        var u2 = Blank<Unit>();
+        var u3 = Blank<Unit>();
+        var native = new List<Unit> { u1 };
+        List<Unit> Select(params Unit[] occupants) =>
+            Aura.SelectCandidates(state, native, occupants, true, (keep, unit) => keep);
+
+        state.EnterScan();
+        var list = Select(u1, u2, u2);
+        check(ReferenceEquals(list, state.Candidates) && !state.CanReuseBuffers,
+            "the outer scan borrows its candidate list through enumeration");
+        using (var outer = list.GetEnumerator())
+        {
+            check(outer.MoveNext() && ReferenceEquals(outer.Current, u1), "native candidates come first");
+            state.EnterScan();
+            var inner = Select(u1, u3, u3);
+            check(!ReferenceEquals(inner, list) && inner.SequenceEqual(new[] { u1, u3 }) &&
+                state.Seen.SetEquals(new[] { u1, u2 }), "reentry isolates both the list and the deduplication set");
+            state.ExitScan();
+            check(!state.CanReuseBuffers && ReferenceEquals(Select(u1), native),
+                "a second search cannot clear a list still borrowed by the outer scan");
+            check(outer.MoveNext() && ReferenceEquals(outer.Current, u2) && !outer.MoveNext(),
+                "the original enumerator finishes without invalidation or missing occupants");
+        }
+        state.ExitScan();
+
+        state.EnterScan();
+        state.EnterScan();
+        check(!ReferenceEquals(Select(u2), list), "reentry before the outer scan borrows also uses private storage");
+        state.ExitScan();
+        check(ReferenceEquals(Select(u3), list) && native.SequenceEqual(new[] { u1 }),
+            "next outer scan reuses the buffer without changing the native list");
+        state.ExitScan();
+    }
+
+    private static void CheckShapes(Action<bool, string> check)
+    {
+        var cachedPtr = typeof(UnityEngine.Object).GetField("m_CachedPtr", BindingFlags.Instance | BindingFlags.NonPublic);
+        var shape = AccessTools.PropertySetter(typeof(AreaEffectView), "Shape");
+        var view = Blank<AreaEffectView>();
+        cachedPtr.SetValue(view, new IntPtr(1));
+        check(!Aura.HasSupportedShape(null) && !Aura.HasSupportedShape(view), "missing views and AllArea keep native scans");
+        foreach (var zone in new UnityEngine.Object[] { Blank<ScriptZoneCylinder>(), Blank<ScriptZoneBox>() })
+        {
+            shape.Invoke(view, new object[] { zone });
+            check(!Aura.HasSupportedShape(view), "destroyed " + zone.GetType().Name + " keeps native scans");
+            cachedPtr.SetValue(zone, new IntPtr(1));
+            check(Aura.HasSupportedShape(view), "live " + zone.GetType().Name + " supports scan optimization");
+        }
+        cachedPtr.SetValue(view, IntPtr.Zero);
+        check(!Aura.HasSupportedShape(view), "destroyed view rejects a surviving shape");
     }
 
     private static List<Unit> Search(IScriptZoneShape shape) => EntityBoundsHelper.FindUnitsInShape(shape);
-    private static bool Contains(AreaEffectView view, Unit unit) => view.Contains(unit);
 
-    private static void CheckRewrite(Action<bool, string> check, string method, MethodInfo call, string wrapper,
-        Func<IEnumerable<CodeInstruction>, IEnumerable<CodeInstruction>> rewrite, string helper)
+    private static IEnumerable<CodeInstruction> WrapSearch(IEnumerable<CodeInstruction> instructions)
     {
-        var native = PatchProcessor.GetOriginalInstructions(AccessTools.DeclaredMethod(typeof(Area), method)).ToList();
-        var replacement = AccessTools.Method(typeof(AuraChecks), wrapper);
-        var hook = AccessTools.Method(typeof(Aura), helper);
+        var search = AccessTools.Method(typeof(EntityBoundsHelper), "FindUnitsInShape", new[] { typeof(IScriptZoneShape) });
+        var wrapper = AccessTools.Method(typeof(AuraChecks), nameof(Search));
+        foreach (var instruction in instructions)
+        {
+            if (instruction.Calls(search)) instruction.operand = wrapper;
+            yield return instruction;
+        }
+    }
+
+    private static void CheckInstallConflict(Action<bool, string> check)
+    {
+        const string owner = "PerformanceImprove.FriendlyAuraScans";
+        var foreign = new Harmony("AuraChecks.Foreign");
+        var update = AccessTools.DeclaredMethod(typeof(Area), "UpdateUnits");
         try
         {
-            check(rewrite(native).Count(i => i.Calls(hook)) == 1, method + " matches retail IL once");
+            foreign.Patch(update, transpiler: new HarmonyMethod(typeof(AuraChecks), nameof(WrapSearch)) { priority = Priority.First });
+            check(!Aura.Install(), "a pre-existing search wrapper rejects installation");
+            check(Aura.Conflict != null && Aura.Conflict.Contains("FindUnitsInShape"),
+                "installation rollback preserves the conflicting call");
+            check(PerformanceImprove.Main.LastLog == Aura.Conflict, "the UMM log receives the installation conflict");
+            var info = Harmony.GetPatchInfo(update);
+            check(info.Owners.Contains(foreign.Id) && !info.Owners.Contains(owner) && !Harmony.HasAnyPatches(owner),
+                "rollback removes all aura hooks and leaves the foreign wrapper installed");
+        }
+        finally
+        {
+            foreign.UnpatchAll(foreign.Id);
+            Aura.Unload();
+        }
+        check(Aura.Conflict == null, "explicit unload clears the conflict");
+        try
+        {
+            check(Aura.Install() && Aura.Conflict == null, "installation can be retried after the wrapper is removed");
+            var info = Harmony.GetPatchInfo(update);
+            check(info.Prefixes.Count(p => p.owner == owner) == 1 &&
+                info.Transpilers.Count(p => p.owner == owner) == 1 &&
+                info.Finalizers.Count(p => p.owner == owner) == 1,
+                "UpdateUnits has a scan guard, candidate rewrite and finalizer");
+        }
+        finally { Aura.Unload(); }
+        check(!Harmony.HasAnyPatches(owner), "normal unload removes the scan and refresh hooks");
+    }
+
+    private static void CheckRewrite(Action<bool, string> check)
+    {
+        var native = PatchProcessor.GetOriginalInstructions(AccessTools.DeclaredMethod(typeof(Area), "UpdateUnits")).ToList();
+        var call = AccessTools.Method(typeof(EntityBoundsHelper), "FindUnitsInShape", new[] { typeof(IScriptZoneShape) });
+        var replacement = AccessTools.Method(typeof(AuraChecks), nameof(Search));
+        var hook = AccessTools.Method(typeof(Aura), "Candidates");
+        try
+        {
+            check(Aura.ExpandSearch(native).Count(i => i.Calls(hook)) == 1, "UpdateUnits matches retail IL once");
             // A later-loaded transpiler with higher priority wraps the call before our next rewrite.
-            var changed = native.Select(i => new CodeInstruction(i)).ToList();
-            var anchor = changed.Single(i => i.Calls(call));
-            anchor.opcode = OpCodes.Call;
-            anchor.operand = replacement;
-            var result = rewrite(changed).ToList();
+            var changed = WrapSearch(native.Select(i => new CodeInstruction(i))).ToList();
+            var result = Aura.ExpandSearch(changed).ToList();
             check(result.SequenceEqual(changed) && result.Count(i => i.Calls(replacement)) == 1 &&
-                Aura.Conflict != null && rewrite(native).SequenceEqual(native), method + " preserves earlier wrapper and disables rewrites");
+                Aura.Conflict != null && Aura.ExpandSearch(native).SequenceEqual(native), "UpdateUnits preserves earlier wrapper and disables rewrites");
             Aura.Unload();
             var duplicate = native.Concat(new[] { new CodeInstruction(OpCodes.Call, call) }).ToList();
-            check(rewrite(duplicate).SequenceEqual(duplicate) && Aura.Conflict != null,
-                method + " rejects ambiguous IL without a partial insertion");
+            check(Aura.ExpandSearch(duplicate).SequenceEqual(duplicate) && Aura.Conflict != null &&
+                PerformanceImprove.Main.LastLog == Aura.Conflict, "UpdateUnits logs ambiguous IL without a partial insertion");
         }
         finally { Aura.Unload(); }
     }

@@ -310,7 +310,8 @@ namespace PerformanceImprove
         {
             if (features?.Lifecycle.Error != null) entry.Logger.Log("Lifecycle: " + features.Lifecycle.Error);
             if (features?.Npc.Error != null) entry.Logger.Log("NPC views: " + features.Npc.Error);
-            if (features?.FriendlyAuraScans.Error != null) entry.Logger.Log("FriendlyAuraScans: " + features.FriendlyAuraScans.Error);
+            string auraError = FriendlyAuraScansPatch.Conflict ?? features?.FriendlyAuraScans.Error;
+            if (auraError != null) entry.Logger.Log("FriendlyAuraScans: " + auraError);
             if (features?.Merchant.Error != null) entry.Logger.Log("Merchant cleanup: " + features.Merchant.Error);
             if (features?.LoadCleanup.Error != null) entry.Logger.Log("Load cleanup: " + features.LoadCleanup.Error);
             if (features?.Diagnostics.Error != null) entry.Logger.Log("Diagnostics: " + (diagnostics?.LastError ?? features.Diagnostics.Error));
