@@ -140,7 +140,8 @@ namespace PerformanceImprove.LoadCleanup
                 activeRoutine = null;
                 if (!Enabled || !RuntimeOn) return true;
                 Main.SafeReadMemoryMb(out long reservedMb, out long monoMb);
-                if (!Main.HasMemoryHeadroom(reservedMb, monoMb)) return true;
+                if (!Main.HasMemoryHeadroom(reservedMb, monoMb) ||
+                    (Main.MonitorGrowth && BackgroundBudget.UnderPressure(refresh: true))) return true;
                 Interlocked.Increment(ref SkippedSaveGcs);
                 return false;
             }

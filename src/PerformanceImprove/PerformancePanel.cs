@@ -92,6 +92,9 @@ namespace PerformanceImprove
                 string peak = row.Slowest == null ? "" : $"{row.Slowest} {row.PeakMs:F1} ms";
                 GUILayout.Label(L10n.Format("activity.frame", zh, row.Time, bucket, row.Duration, row.Gc, row.Views,
                     row.Levels, row.UiUpdates, row.Stage, peak), statusStyle);
+                if (row.Controller != null || row.Allocated >= 0)
+                    GUILayout.Label(L10n.Format("frames.detail", zh, row.Controller ?? "—", row.ControllerMs,
+                        row.Allocated >= 0 ? $"{row.Allocated / 1024d:F1} KiB" : "—"), hintStyle);
             }
             GUILayout.Label(L10n.Get("activity.memory", zh), hintStyle);
             if (activity.Visits.Count == 0) GUILayout.Label(L10n.Get("activity.empty", zh), statusStyle);

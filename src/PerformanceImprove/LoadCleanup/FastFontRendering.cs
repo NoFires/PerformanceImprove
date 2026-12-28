@@ -69,6 +69,7 @@ namespace PerformanceImprove.LoadCleanup
         [ThreadStatic] private static bool batchingGlyphs;
         [ThreadStatic] private static List<uint> scratchBatch;
         [ThreadStatic] private static HashSet<uint> scratchSeen;
+        [ThreadStatic] private static uint[][] uploadBuffers;
 
         private static Harmony harmony;
         private static UnityModManager.ModEntry entry;
@@ -396,6 +397,7 @@ namespace PerformanceImprove.LoadCleanup
             MapperCaches = new ConditionalWeakTable<object, MapperCache>();
             scratchBatch = null;
             scratchSeen = null;
+            uploadBuffers = null;
             lock (ActiveFontsLock) ActiveDynamicFonts.Clear();
         }
 
@@ -571,7 +573,7 @@ namespace PerformanceImprove.LoadCleanup
                 batchingGlyphs = true;
                 try
                 {
-                    int added = UploadGlyphs(target, batch.ToArray());
+                    int added = UploadGlyphs(target, CopyGlyphBatch(batch));
                     Interlocked.Increment(ref BatchedGlyphCalls);
                     if (added > 0)
                         Interlocked.Add(ref BatchedGlyphCount, added);
@@ -712,6 +714,17 @@ namespace PerformanceImprove.LoadCleanup
             return lookup != null;
         }
 
+        // TMP consumes the entire array synchronously. Both callers hold the batchingGlyphs reentry guard.
+        internal static uint[] CopyGlyphBatch(List<uint> batch)
+        {
+            if (!PerformanceImprove.Main.RuntimeOptimizations || batch.Count > GlyphsPerFrame)
+                return batch.ToArray();
+            var buffers = uploadBuffers ??= new uint[GlyphsPerFrame + 1][];
+            var result = buffers[batch.Count] ??= new uint[batch.Count];
+            batch.CopyTo(result);
+            return result;
+        }
+
         private static int UploadGlyphs(TMP_FontAsset target, uint[] glyphs)
         {
             target.TryAddCharacters(glyphs, out uint[] missing, includeFontFeatures: false);
@@ -741,7 +754,7 @@ namespace PerformanceImprove.LoadCleanup
                         if (!lookup.ContainsKey(ch) && missing?.Contains(ch) != true) batch.Add(ch);
                     }
                     if (batch.Count != 0)
-                        Interlocked.Add(ref PrewarmedGlyphCount, UploadGlyphs(target, batch.ToArray()));
+                        Interlocked.Add(ref PrewarmedGlyphCount, UploadGlyphs(target, CopyGlyphBatch(batch)));
                     if (job.Offset < job.Glyphs.Length) return;
                 }
                 job.Offset = 0;

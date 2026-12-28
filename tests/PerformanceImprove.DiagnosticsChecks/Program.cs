@@ -34,6 +34,24 @@ internal static class Program
         string dir = Path.Combine(Path.GetTempPath(), "pi-diag-" + Guid.NewGuid().ToString("N"));
         try
         {
+            var samples = new FrameAggregator();
+            samples.Add(0, 16, 0, FrameBucket.Ingame, 0);
+            samples.Add(1, 16, 0, FrameBucket.Ingame, -1);
+            samples.Add(2, 30, 0, FrameBucket.Ingame, 1000);
+            samples.Add(3, 16, 0, FrameBucket.Loading, 123);
+            var gameSamples = samples.Snapshot(FrameBucket.Ingame);
+            Check(gameSamples.AllocSamples == 2 && gameSamples.AllocBytes == 1000 && gameSamples.PeakAllocBytes == 1000,
+                "frame allocation totals include real zero, exclude missing and other buckets");
+            var sampleRows = samples.FlushIfDue(4, true);
+            Check(sampleRows[0].AllocBytes == 1000 && sampleRows[1].AllocBytes == 123, "allocation buckets flush independently");
+            samples.Add(5, 16, 0, FrameBucket.Ingame);
+            Check(samples.FlushIfDue(6, true)[0].AllocSamples == 0, "missing allocations never reuse a preceding window");
+            samples.NextSegment();
+            Check(samples.Previous(FrameBucket.Ingame).AllocSamples == 2 && samples.Snapshot(FrameBucket.Ingame).AllocSamples == 0,
+                "allocations reset with frame segments");
+            long sampledAt = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < 100000; i++) samples.Add(i, 16, 0, FrameBucket.Ingame, 8192);
+            Check(GC.GetAllocatedBytesForCurrentThread() == sampledAt, "100k frame allocation samples allocate zero bytes");
             var watch = new ActivityMonitor();
             var firstArea = new object();
             var nextArea = new object();
