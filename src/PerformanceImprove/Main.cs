@@ -96,6 +96,13 @@ namespace PerformanceImprove
         private static bool pendingGameplay;
         private static bool pendingSkeleton;
 
+        internal static string LastLog { get; private set; }
+        internal static void Log(string message)
+        {
+            LastLog = message;
+            entry?.Logger.Log(message);
+        }
+
         internal static void ApplyRuntimeSettings()
         {
             RuntimeOptimizations = configuration.RuntimeOptimizations;
@@ -162,11 +169,11 @@ namespace PerformanceImprove
                         () => Lifecycle.Unload(entry), delta => Lifecycle.Update(entry, delta)),
                     new FeatureSlot(() => NpcViews.Initialize(entry, NpcOwner, configuration.Npc, "npc-"), value => NpcViews.Toggle(entry, value),
                         () => NpcViews.Unload(entry), delta => NpcViews.Update(entry, delta)),
-                    new FeatureSlot(() => MerchantCleanup.Initialize(entry), MerchantCleanup.Toggle, MerchantCleanup.Unload, _ => { }),
-                    new FeatureSlot(() => SetDiagnostics(true), SetDiagnostics, diagnostics.Unload, delta => diagnostics.Tick(delta)),
-                    new FeatureSlot(() => LoadFeature.Initialize(entry), LoadFeature.Toggle, LoadFeature.Unload, _ => LoadFeature.Tick()),
-                    new FeatureSlot(SpellbookCopy.Install, SpellbookCopy.Toggle, SpellbookCopy.Unload, _ => { }),
-                    new FeatureSlot(FastProgression.Install, FastProgression.Toggle, FastProgression.Unload, _ => { }));
+                    merchant: new FeatureSlot(() => MerchantCleanup.Initialize(entry), MerchantCleanup.Toggle, MerchantCleanup.Unload, _ => { }),
+                    diagnostics: new FeatureSlot(() => SetDiagnostics(true), SetDiagnostics, diagnostics.Unload, delta => diagnostics.Tick(delta)),
+                    loadCleanup: new FeatureSlot(() => LoadFeature.Initialize(entry), LoadFeature.Toggle, LoadFeature.Unload, _ => LoadFeature.Tick()),
+                    spellbook: new FeatureSlot(SpellbookCopy.Install, SpellbookCopy.Toggle, SpellbookCopy.Unload, _ => { }),
+                    progression: new FeatureSlot(FastProgression.Install, FastProgression.Toggle, FastProgression.Unload, _ => { }));
                 if (!EnableFeatures())
                     throw new InvalidOperationException("No selected performance feature could initialize");
                 entry.OnToggle = Toggle;
