@@ -34,6 +34,7 @@ namespace PerformanceImprove
         private const string Owner = "PerformanceImprove.LazyPartyBuffs";
         private static Harmony harmony;
         private static bool failed;
+        internal static string RuntimeError { get; private set; }
         private static MethodInfo Method(Type type, string name, params Type[] args) =>
             AccessTools.DeclaredMethod(type, name, args) ?? throw new MissingMethodException(type.FullName, name);
         private static HarmonyMethod Hook(string name) => new HarmonyMethod(typeof(LazyPartyBuffsPatch), name);
@@ -42,6 +43,7 @@ namespace PerformanceImprove
 
         internal static bool Install()
         {
+            RuntimeError = null;
             if (UnityModManager.FindMod("WrathTweaks")?.Enabled == true)
                 throw new InvalidOperationException("Overlapping patches in WrathTweaks.");
             failed = false;
@@ -80,7 +82,16 @@ namespace PerformanceImprove
             harmony?.UnpatchAll(Owner);
             harmony = null;
             Restore();
+            failed = false;
+            RuntimeError = null;
             return true;
+        }
+
+        internal static void RecordRuntimeFailure(Exception ex)
+        {
+            failed = true;
+            RuntimeError = $"LazyPartyBuffs disabled after error: {ex.GetType().Name}: {ex.Message}";
+            Main.Log(RuntimeError);
         }
 
         private static void Restore()
@@ -89,7 +100,7 @@ namespace PerformanceImprove
             {
                 if (!weak.TryGetTarget(out var view) || view == null) continue;
                 try { Redraw(view); }
-                catch (Exception ex) { Debug.LogException(ex); }
+                catch (Exception ex) { Main.Log("LazyPartyBuffs restore failed: " + ex); }
             }
             tracked.Clear();
         }
@@ -115,8 +126,10 @@ namespace PerformanceImprove
 
         internal static void UnbindFrom(List<BuffPCView> list, int first)
         {
-            // BuffPCView is not an IWidget. Returning it to the pool does not remove subscriptions.
-            for (int i = list.Count - 1; i >= first; i--) list[i]?.Unbind();
+            if (list == null) return;
+            // BuffPCView is not an IWidget. Unbind live views before pooling, skipping Unity-destroyed ones.
+            for (int i = list.Count - 1; i >= first; i--)
+                if (list[i] != null) list[i].Unbind();
         }
 
         // Same VM, different visual state: other mods refresh suppression in BindViewImplementation.
@@ -166,9 +179,8 @@ namespace PerformanceImprove
             }
             catch (Exception ex)
             {
-                failed = true;
-                Debug.LogException(ex);
-                try { clear(v); } catch (Exception e) { Debug.LogException(e); }
+                RecordRuntimeFailure(ex);
+                try { clear(v); } catch (Exception e) { Main.Log("LazyPartyBuffs clear failed: " + e); }
                 Forget(v);
                 Restore();
                 return true;

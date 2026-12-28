@@ -477,7 +477,8 @@ namespace PerformanceImprove
                 if (lazyPartyBuffs != config.LazyPartyBuffs && (!features.Enabled || features.LazyPartyBuffs.Set(lazyPartyBuffs)))
                     config.LazyPartyBuffs = lazyPartyBuffs;
                 GUILayout.Label(L10n.Get("sec.runtime.party_buffs.hint", zh), hintStyle);
-                if (features.LazyPartyBuffs.Error != null) GUILayout.Label(features.LazyPartyBuffs.Error, errorStyle);
+                string partyBuffError = LazyPartyBuffsPatch.RuntimeError ?? features.LazyPartyBuffs.Error;
+                if (partyBuffError != null) GUILayout.Label(partyBuffError, errorStyle);
                 GUILayout.Space(4f);
 
                 bool progression = GUILayout.Toggle(config.FastProgressionPanel, L10n.Get("sec.runtime.progression.label", zh));

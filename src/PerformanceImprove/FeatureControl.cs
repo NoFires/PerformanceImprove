@@ -40,14 +40,14 @@ namespace PerformanceImprove
     internal sealed class FeatureGroup
     {
         internal readonly FeatureSlot Lifecycle, Npc, Merchant, Diagnostics, LoadCleanup, Spellbook, Progression;
-        internal readonly FeatureSlot LazyPartyBuffs = new FeatureSlot(
-            LazyPartyBuffsPatch.Install, LazyPartyBuffsPatch.Toggle, LazyPartyBuffsPatch.Unload, _ => { });
+        internal readonly FeatureSlot LazyPartyBuffs;
         internal bool Enabled { get; private set; }
         internal FeatureGroup(FeatureSlot lifecycle, FeatureSlot npc,
             FeatureSlot merchant = null, FeatureSlot diagnostics = null,
             FeatureSlot loadCleanup = null,
             FeatureSlot spellbook = null,
-            FeatureSlot progression = null)
+            FeatureSlot progression = null,
+            FeatureSlot lazyPartyBuffs = null)
         {
             Lifecycle = lifecycle;
             Npc = npc;
@@ -56,6 +56,8 @@ namespace PerformanceImprove
             LoadCleanup = loadCleanup;
             Spellbook = spellbook;
             Progression = progression;
+            LazyPartyBuffs = lazyPartyBuffs ?? new FeatureSlot(
+                LazyPartyBuffsPatch.Install, LazyPartyBuffsPatch.Toggle, LazyPartyBuffsPatch.Unload, _ => { });
         }
         internal bool Enable(bool lifecycle, bool npc, bool merchant = false, bool diagnostics = false, bool loadCleanup = false,
             bool spellbook = false, bool progression = false)

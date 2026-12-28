@@ -314,7 +314,8 @@ namespace PerformanceImprove
             if (features?.LoadCleanup.Error != null) entry.Logger.Log("Load cleanup: " + features.LoadCleanup.Error);
             if (features?.Diagnostics.Error != null) entry.Logger.Log("Diagnostics: " + (diagnostics?.LastError ?? features.Diagnostics.Error));
             if (features?.Spellbook.Error != null) entry.Logger.Log("Spellbook: " + features.Spellbook.Error);
-            if (features?.LazyPartyBuffs.Error != null) entry.Logger.Log("LazyPartyBuffs: " + features.LazyPartyBuffs.Error);
+            string partyBuffError = LazyPartyBuffsPatch.RuntimeError ?? features?.LazyPartyBuffs.Error;
+            if (partyBuffError != null) entry.Logger.Log("LazyPartyBuffs: " + partyBuffError);
             if (features?.Progression.Error != null) entry.Logger.Log("Progression panel: " + features.Progression.Error);
             if (diagnostics != null && diagnostics.Missing.Count > 0)
                 entry.Logger.Log("Diagnostics: " + diagnostics.Missing.Count + " probe(s) unavailable on this game build.");

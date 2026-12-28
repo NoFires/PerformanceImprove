@@ -18,6 +18,15 @@ internal static class PartyBuffChecks
     }
 
     private static T Blank<T>() => (T)FormatterServices.GetUninitializedObject(typeof(T));
+    private static readonly FieldInfo cachedPtr = typeof(UnityEngine.Object).GetField("m_CachedPtr",
+        BindingFlags.Instance | BindingFlags.NonPublic);
+    private static Icon AliveIcon()
+    {
+        var icon = Blank<Icon>();
+        cachedPtr.SetValue(icon, new IntPtr(1));
+        return icon;
+    }
+
     private static readonly FieldInfo handlers = typeof(BaseDisposable).GetField("m_OnDispose",
         BindingFlags.Instance | BindingFlags.NonPublic);
     private static int Subscribers(BuffVM vm) => ((Delegate)handlers.GetValue(vm))?.GetInvocationList().Length ?? 0;
@@ -29,7 +38,7 @@ internal static class PartyBuffChecks
         for (int i = 0; i < 8; i++)
         {
             rows.Add(Blank<BuffVM>());
-            icons.Add(Blank<Icon>());
+            icons.Add(AliveIcon());
             LazyPartyBuffsPatch.BindVisible(icons[i], rows[i]);
         }
         var sixth = rows[5];
@@ -57,5 +66,24 @@ internal static class PartyBuffChecks
         check(!first.Dimmed && Subscribers(rows[0]) == 1, "removing suppression restores the icon without extra subscriptions");
         LazyPartyBuffsPatch.UnbindFrom(icons, 0);
         check(rows.TrueForAll(row => Subscribers(row) == 0), "pet collapse and full clear detach every icon");
+
+        var dead = AliveIcon();
+        var live = AliveIcon();
+        var deadVm = Blank<BuffVM>();
+        var liveVm = Blank<BuffVM>();
+        dead.Bind(deadVm);
+        live.Bind(liveVm);
+        cachedPtr.SetValue(dead, IntPtr.Zero);
+        LazyPartyBuffsPatch.UnbindFrom(new List<BuffPCView> { live, null, dead }, 0);
+        check(dead.IsBinded && Subscribers(deadVm) == 1 && !live.IsBinded && Subscribers(liveVm) == 0,
+            "clear skips Unity-destroyed and null icons but unbinds surviving icons");
+
+        LazyPartyBuffsPatch.UnbindFrom(null, 0);
+        LazyPartyBuffsPatch.RecordRuntimeFailure(new InvalidOperationException("boom"));
+        string error = LazyPartyBuffsPatch.RuntimeError;
+        check(error != null && error.Contains("InvalidOperationException: boom") && Main.LastLog == error,
+            "runtime fallback exposes the same exception in settings and the UMM log");
+        LazyPartyBuffsPatch.Unload();
+        check(LazyPartyBuffsPatch.RuntimeError == null, "unload clears the runtime fallback message");
     }
 }
