@@ -40,6 +40,7 @@ namespace PerformanceImprove
         public bool FastTextureWait = true;
         public int TextureWaitBurst = 4;
         public int DiagnosticsMaxMegabytes = 32;
+        public bool FriendlyAuraScans;
         // Skip re-adding spells the preview unit already knows when copying spellbooks.
         public bool SpellbookCopyFast = true;
         // Test hook: F11 reloads the current area as a normal transition (saveInfo null) for A/B.
@@ -250,6 +251,7 @@ namespace PerformanceImprove
         {
             if (configuration.LazyPartyBuffs) features.LazyPartyBuffs.Set(true);
             if (configuration.ModTimings && !ModRanking.Start()) entry.Logger.Log("Mod timings: " + ModRanking.Error);
+            if (configuration.FriendlyAuraScans) features.FriendlyAuraScans.Set(true);
             return features.Enable(configuration.LifecycleCleanup, configuration.DeferredNpcViews,
                 configuration.MerchantSaleCleanup, configuration.Diagnostics, AnyLoadFeatureEnabled(configuration),
                 configuration.SpellbookCopyFast, configuration.FastProgressionPanel);
@@ -310,6 +312,8 @@ namespace PerformanceImprove
         {
             if (features?.Lifecycle.Error != null) entry.Logger.Log("Lifecycle: " + features.Lifecycle.Error);
             if (features?.Npc.Error != null) entry.Logger.Log("NPC views: " + features.Npc.Error);
+            string auraError = features?.FriendlyAuraError;
+            if (auraError != null) entry.Logger.Log("FriendlyAuraScans: " + auraError);
             if (features?.Merchant.Error != null) entry.Logger.Log("Merchant cleanup: " + features.Merchant.Error);
             if (features?.LoadCleanup.Error != null) entry.Logger.Log("Load cleanup: " + features.LoadCleanup.Error);
             if (features?.Diagnostics.Error != null) entry.Logger.Log("Diagnostics: " + (diagnostics?.LastError ?? features.Diagnostics.Error));

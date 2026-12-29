@@ -1,4 +1,4 @@
-[size=5][b]PerformanceImprove 0.10.0[/b][/size]
+[size=5][b]PerformanceImprove 0.11.0[/b][/size]
 [b]Shorter loading times, longer life. / 更短的加载时间，更长的寿命[/b]
 
 [quote]Pathfinder: Wrath of the Righteous ([b]WotR v2.7.0x[/b]) • Unity Mod Manager ([b]0.32.4+[/b]) + Harmony • English / 简体中文
@@ -28,7 +28,40 @@ Sold junk purged at merchants [b]cannot be bought back[/b], and returning to the
 
 [line]
 
-[size=5][b]Performance Presets / 性能预设（0.10.0）[/b][/size]
+[size=5][b]What's New in 0.11.0 / 0.11.0 核心变化[/b][/size]
+
+[list]
+[*][b]Runtime optimizations / 运行时优化[/b] [color=#5cb85c][b]ON / 默认开启[/b][/color]
+Speeds up character effect lookups and reduces temporary allocations in combat queries, camera checks and character UI. Skips individual queries that other mods already patch.
+加快角色效果查询，减少战斗指令查询、视锥检查与角色界面的临时分配。其他 Mod 已修改的查询会单独跳过。[/*]
+
+[*][b]NPC loading and shared frame budget / NPC 加载与共享帧预算[/b] [color=#5cb85c][b]ON / 默认开启[/b][/color]
+Loading a save now preserves the new area's NPC queue and prepares actors needed for active animations. Distant NPCs, font prewarming and background leveling share a frame budget. Low memory limits preloading and keeps native cleanup enabled.
+读档时保留新区域的 NPC 队列，提前准备正在播放的动画所需角色。远处 NPC、字体预热和后台补级共享帧预算。内存紧张时减少预加载，保留游戏原有清理流程。[/*]
+
+[*][b]Main thread diagnostics and skeleton jobs / 主线程诊断与骨骼任务[/b] [color=#f0ad4e][b]OFF / 默认关闭[/b][/color]
+In detailed diagnostics, enable main thread timing to compare CPU time, controller timings and long frames. A separate experimental option reuses the game's skeleton job buffer.
+关闭轻量诊断后，打开主线程计时可对比 CPU 时间、控制器耗时与长帧。另有独立的骨骼任务缓冲区复用实验开关。[/*]
+
+[*][b]Party buff icons / 队伍状态图标[/b] [color=#f0ad4e][b]OFF / 默认关闭[/b][/color]
+Loads extra party and pet icons only when you expand the buff bar. Collapsing it unbinds and recycles those icons.
+展开状态栏时才加载队员和动物伙伴的额外图标，收起时解除绑定并回收。[/*]
+
+[*][b]Friendly aura scans / 友方光环扫描[/b] [color=#f0ad4e][b]OFF / 默认关闭[/b][/color]
+Player-faction auras scan every 6 frames in combat and every 20 frames during exploration. This applies only to cylindrical auras attached to a unit that grant allies buffs through [font=Courier New]AbilityAreaEffectBuff[/font] alone. It excludes scripted effects, mixed targets, other shapes and tactical combat.
+仅对玩家阵营施放、附着在单位身上且只对友方生效的纯增益圆柱光环降频，战斗中每 6 帧、探索时每 20 帧扫描一次。带脚本的效果、其他形状与圣教军战术战斗沿用原版规则。
+
+[color=#ff4444][b]This can affect combat outcomes. / 可能影响战斗结果。[/b][/color]
+An ally entering the aura may wait for the next scan to gain the buff. An ally already inside can keep it about 5 ft beyond the edge.
+刚进入光环的队友可能要等到下次扫描才获得增益。已经获得增益的队友离开边界后，还有约 5 英尺的缓冲距离。[/*]
+[/list]
+
+Thanks to [b]cccccjjjjoker[/b] for the party buff and friendly aura improvements. Both options are unavailable when [b]WrathTweaks[/b] is enabled.
+感谢 [b]cccccjjjjoker[/b] 贡献队伍状态图标与友方光环优化。开启 [b]WrathTweaks[/b] 时，这两项功能均不可用。
+
+[line]
+
+[size=5][b]Performance Presets / 性能预设（0.11.0）[/b][/size]
 
 Updating keeps your saved settings. Switching to a preset snapshots your original config so [b]Restore custom[/b] always brings it back. Click [b]Save[/b] to keep changes.
 更新沿用已有配置。首次切换预设会快照保存原设置，连续换档后仍可点击[b]恢复自定义[/b]还原。修改后请点击 [b]Save[/b]。
@@ -148,8 +181,8 @@ Delete any old [font=Courier New]WrathLifecycleFix[/font], [font=Courier New]Wra
 删除 [font=Courier New]Mods/[/font] 中旧版独立的 [font=Courier New]WrathLifecycleFix[/font]、[font=Courier New]WrathDeferredNpcViews[/font] 与 [font=Courier New]WrathPerformanceLab[/font] 文件夹。[/*]
 
 [*][b]3. Install or update / 安装或更新[/b]
-Drop [font=Courier New]PerformanceImprove-0.10.0.zip[/font] into UMM, or extract [font=Courier New]PerformanceImprove/[/font] into [font=Courier New]<GameDirectory>/Mods/[/font]. Keep [font=Courier New]Settings.xml[/font], [font=Courier New]GcGuard.json[/font], and [font=Courier New]Logs/[/font] when updating. Press [b]Ctrl + F10[/b] in game to verify version [b]0.10.0[/b].
-拖入 UMM 安装，或解压出 [font=Courier New]PerformanceImprove/[/font] 覆盖放入 [font=Courier New]<游戏目录>/Mods/[/font]。更新保留 [font=Courier New]Settings.xml[/font]、[font=Courier New]GcGuard.json[/font] 与 [font=Courier New]Logs/[/font]，进游戏按 [b]Ctrl + F10[/b] 确认版本 [b]0.10.0[/b]。[/*]
+Drop [font=Courier New]PerformanceImprove-0.11.0.zip[/font] into UMM, or extract [font=Courier New]PerformanceImprove/[/font] into [font=Courier New]<GameDirectory>/Mods/[/font]. Keep [font=Courier New]Settings.xml[/font], [font=Courier New]GcGuard.json[/font], and [font=Courier New]Logs/[/font] when updating. Press [b]Ctrl + F10[/b] in game to verify version [b]0.11.0[/b].
+将 [font=Courier New]PerformanceImprove-0.11.0.zip[/font] 拖入 UMM 安装，或解压出 [font=Courier New]PerformanceImprove/[/font] 覆盖放入 [font=Courier New]<游戏目录>/Mods/[/font]。更新保留 [font=Courier New]Settings.xml[/font]、[font=Courier New]GcGuard.json[/font] 与 [font=Courier New]Logs/[/font]，进游戏按 [b]Ctrl + F10[/b] 确认版本 [b]0.11.0[/b]。[/*]
 
 [*][b]4. Uninstalling / 卸载[/b]
 If [font=Courier New]IncrementalGc[/font] was enabled, uncheck it, click [b]Save[/b], and verify [font=Courier New]boot.config[/font] is restored before removing [font=Courier New]Mods/PerformanceImprove[/font].

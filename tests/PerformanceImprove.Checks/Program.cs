@@ -61,7 +61,7 @@ internal static class Program
                     !untuned.FastCustomNpcPortraits && untuned.BeforePreset == null, "custom preset survives multiple switches and a save/reload");
             }
             var calls = new List<string>(); var lifecycle = new Fake("life", calls); var npc = new Fake("npc", calls);
-            var group = new FeatureGroup(lifecycle.Slot(), npc.Slot());
+            var group = new FeatureGroup(lifecycle.Slot(), npc.Slot(), friendlyAuraScans: new Fake("aura", calls).Slot());
             Check(group.Enable(true, true) && group.Lifecycle.Active && group.Npc.Active, "both features initialize under one host");
             Check(calls.SequenceEqual(new[] { "life:init", "npc:init" }), "each feature initialized once");
             calls.Clear(); Check(group.Enable(true, true) && calls.Count == 0, "repeated enable does not duplicate initialization");
@@ -84,10 +84,22 @@ internal static class Program
             Check(calls.SequenceEqual(new[] { "npc:False", "life:False" }), "NPC models restored before lifecycle cleanup disabled");
             calls.Clear(); group.Tick(1); Check(calls.Count == 0, "disabled master performs no feature updates");
             Check(group.Enable(true, false) && group.Lifecycle.Active && !group.Npc.Active, "master reenable honors individual settings");
+            Check(group.Npc.Set(true) && group.FriendlyAuraScans.Set(true), "NPC and aura active for refusal checks");
+            calls.Clear(); npc.FailDisable = true;
+            Check(!group.Disable() && group.FriendlyAuraScans.Active && calls.SequenceEqual(new[] { "npc:False" }),
+                "NPC disable refusal never detaches aura scans");
+            npc.FailDisable = false;
+            calls.Clear();
+            Check(!group.Disable(() => false) && group.FriendlyAuraScans.Active && group.Npc.Active &&
+                calls.SequenceEqual(new[] { "npc:False", "life:False", "aura:False", "aura:True", "life:True", "npc:True" }),
+                "dispatcher refusal restores aura scans and the original active slots");
             calls.Clear(); npc.FailUnload = true;
             Check(!group.Unload() && group.Lifecycle.Active && calls.SequenceEqual(new[] { "npc:unload" }), "NPC unload refusal preserves remaining host");
+            Check(group.Enabled && group.FriendlyAuraScans.Active && group.FriendlyAuraScans.Initialized,
+                "NPC unload refusal leaves aura scans active");
             npc.FailUnload = false; calls.Clear();
-            Check(group.Unload() && calls.SequenceEqual(new[] { "npc:unload", "life:unload" }), "unload order preserves NPC ownership until restored");
+            Check(group.Unload() && calls.SequenceEqual(new[] { "npc:unload", "life:unload", "aura:unload" }), "unload order preserves NPC ownership until restored");
+            Check(!group.FriendlyAuraScans.Initialized, "successful retry unloads aura scans");
             calls.Clear(); group.Unload(); Check(calls.Count == 0, "repeated unload is idempotent");
             lifecycle = new Fake("life", calls); npc = new Fake("npc", calls) { FailInitialize = true };
             group = new FeatureGroup(lifecycle.Slot(), npc.Slot());
@@ -152,11 +164,20 @@ internal static class Program
                     "buffs:False", "npc:unload", "life:unload", "buffs:unload" }),
                 "party buffs follow host enable, disable and unload order");
 
-            var configuration = new Configuration { LifecycleCleanup = false, DeferredNpcViews = true };
+            group = new FeatureGroup(new Fake("life", calls).Slot(), new Fake("npc", calls).Slot(),
+                friendlyAuraScans: new Fake("aura", calls).Slot(), lazyPartyBuffs: new Fake("buffs", calls).Slot());
+            Check(group.LazyPartyBuffs.Set(true) && group.FriendlyAuraScans.Set(true) && group.Enable(true, true) &&
+                !group.Disable(() => false) && group.LazyPartyBuffs.Active && group.FriendlyAuraScans.Active &&
+                group.Disable() && group.Unload() && !group.LazyPartyBuffs.Initialized && !group.FriendlyAuraScans.Initialized,
+                "both optional patches survive refused shutdown and unload together on retry");
+
+            var configuration = new Configuration { LifecycleCleanup = false, DeferredNpcViews = true,
+                LazyPartyBuffs = true, FriendlyAuraScans = true };
             configuration.Npc.ProfileOnly = true; configuration.Npc.AllNonPartyNpcs = false; configuration.Npc.PrewarmRadius = 73;
             var serializer = new XmlSerializer(typeof(Configuration)); string xml;
             using (var writer = new StringWriter()) { serializer.Serialize(writer, configuration); xml = writer.ToString(); }
             Configuration restored; using (var reader = new StringReader(xml)) restored = (Configuration)serializer.Deserialize(reader);
+            Check(restored.LazyPartyBuffs && restored.FriendlyAuraScans, "both opt-in settings survive XML round trips");
             Check(!restored.LifecycleCleanup && restored.DeferredNpcViews && restored.Npc.ProfileOnly && !restored.Npc.AllNonPartyNpcs && restored.Npc.PrewarmRadius == 73,
                 "single XML configuration round-trips both independent features and NPC settings");
             var assembly = typeof(PerformanceImprove.Main).Assembly;
@@ -166,6 +187,17 @@ internal static class Program
             Check(PerformanceImprove.Main.LifecycleOwner != PerformanceImprove.Main.NpcOwner && PerformanceImprove.Main.LifecycleOwner.StartsWith("PerformanceImprove.") &&
                 PerformanceImprove.Main.NpcOwner.StartsWith("PerformanceImprove."), "independent Harmony ownership uses the new Mod identity");
 
+            Check(AuraSchedule.Eligible(true, true, false) && !AuraSchedule.Eligible(false, true, false) &&
+                !AuraSchedule.Eligible(true, false, false) && !AuraSchedule.Eligible(true, true, true),
+                "exclude mixed or hostile effects, non-player casters and tactical combat");
+            Check(!new Configuration().FriendlyAuraScans, "friendly aura scans are opt-in");
+            Check(AuraSchedule.Due(-1, 0, false, false) && AuraSchedule.Due(100, 2, true, true) &&
+                AuraSchedule.Due(100, 101, true, false) && AuraSchedule.Due(100, 101, false, true),
+                "first scan, frame reset and combat transitions are immediate");
+            Check(!AuraSchedule.Due(100, 105, true, true) && AuraSchedule.Due(100, 106, true, true) &&
+                !AuraSchedule.Due(100, 119, false, false) && AuraSchedule.Due(100, 120, false, false),
+                "combat and exploration scan intervals");
+            AuraChecks.Run(Check);
             RunLocalizationChecks();
             Console.WriteLine($"{checks} checks passed"); return 0;
         }

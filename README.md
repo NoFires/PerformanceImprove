@@ -18,6 +18,7 @@ PerformanceImprove is a Unity Mod Manager performance and diagnostic suite for *
 - **Shared frame budget** spreads optional prewarming over multiple frames. When available physical memory or commit headroom runs low, the memory guard keeps native cleanups and limits preloading.
 - **Main thread diagnostics** show CPU time, controller timings and long frames. Missing allocation samples stay marked as unavailable. Enable this option in detailed mode for comparisons.
 - **Skeleton job buffer reuse** is experimental and disabled by default. The game retains ownership of its native allocations.
+- **Optional party UI and aura changes** by [cccccjjjjoker](https://github.com/cccccjjjjoker) load extra buff icons on expansion and reduce scans for simple allied buff cylinders. Both are off by default. Aura timing and the 5 ft exit margin can affect combat.
 
 ## What's new in 0.10.0
 
@@ -101,6 +102,7 @@ These older measurements predate the 0.9.0 and 0.10.0 safety checks. They used a
 - 默认优化职业、增益和指令查询，复用视锥平面、字体及法术书的临时缓冲区，减少 NPC 扫描的重复工作。其他 MOD 已修改的查询会单独跳过。
 - 远处 NPC、字体预热和后台补级共享帧预算。系统内存紧张时优先保留清理，战斗和对话所需的单位仍立即恢复。
 - 可选主线程诊断能查看 CPU 时间、控制器耗时和长帧。骨骼任务缓冲区复用属于实验功能，两项均默认关闭。详见[测量方法](docs/diagnostics-log.md)和[验证记录](docs/verification-0.11.0.md)。
+- 感谢 [cccccjjjjoker](https://github.com/cccccjjjjoker) 贡献队伍状态图标按需加载和友方光环降频，两项默认关闭。只有符合条件的纯 Buff 圆柱光环会降频，生效延迟和 5 英尺退出缓冲可能影响战斗。
 
 ### v0.10.0 变化
 

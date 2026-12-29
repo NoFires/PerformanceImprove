@@ -39,12 +39,16 @@ namespace PerformanceImprove
 
     internal sealed class FeatureGroup
     {
+        internal readonly FeatureSlot FriendlyAuraScans;
+        internal string FriendlyAuraError => FriendlyAuraScans.Active || FriendlyAuraScans.Error != null
+            ? FriendlyAuraScansPatch.Conflict ?? FriendlyAuraScans.Error : null;
         internal readonly FeatureSlot Lifecycle, Npc, Merchant, Diagnostics, LoadCleanup, Spellbook, Progression;
         internal readonly FeatureSlot LazyPartyBuffs;
         internal bool Enabled { get; private set; }
         internal FeatureGroup(FeatureSlot lifecycle, FeatureSlot npc,
             FeatureSlot merchant = null, FeatureSlot diagnostics = null,
             FeatureSlot loadCleanup = null,
+            FeatureSlot friendlyAuraScans = null,
             FeatureSlot spellbook = null,
             FeatureSlot progression = null,
             FeatureSlot lazyPartyBuffs = null)
@@ -54,6 +58,8 @@ namespace PerformanceImprove
             Merchant = merchant;
             Diagnostics = diagnostics;
             LoadCleanup = loadCleanup;
+            FriendlyAuraScans = friendlyAuraScans ?? new FeatureSlot(
+                FriendlyAuraScansPatch.Install, FriendlyAuraScansPatch.Toggle, FriendlyAuraScansPatch.Unload, _ => { });
             Spellbook = spellbook;
             Progression = progression;
             LazyPartyBuffs = lazyPartyBuffs ?? new FeatureSlot(
@@ -72,7 +78,7 @@ namespace PerformanceImprove
             if (merchant) Merchant?.Set(true);
             if (progression) Progression?.Set(true);
             // One feature may remain usable if another's runtime layout is incompatible.
-            Enabled = !(lifecycle || npc || merchant || diagnostics || loadCleanup || spellbook || progression) ||
+            Enabled = FriendlyAuraScans.Active || !(lifecycle || npc || merchant || diagnostics || loadCleanup || spellbook || progression) ||
                 Lifecycle.Active || Npc.Active || Merchant?.Active == true || LoadCleanup?.Active == true ||
                 LazyPartyBuffs.Active || Spellbook?.Active == true || Progression?.Active == true || Diagnostics?.Active == true;
             return Enabled;
@@ -82,11 +88,17 @@ namespace PerformanceImprove
             // Restore models first and keep observing until teardown finishes.
             var slots = new[] { Npc, Merchant, LoadCleanup, Lifecycle, LazyPartyBuffs, Spellbook, Progression, Diagnostics };
             int stopped = 0;
+            bool restoreScans = false;
             foreach (var slot in slots)
             {
                 if (slot?.Active != true) continue;
                 if (!slot.Set(false)) return RollBack();
                 slots[stopped++] = slot;
+            }
+            if (FriendlyAuraScans.Active)
+            {
+                if (!FriendlyAuraScans.Set(false)) return RollBack();
+                restoreScans = true;
             }
             if (stopDispatcher?.Invoke() == false) return RollBack();
             Enabled = false;
@@ -94,6 +106,7 @@ namespace PerformanceImprove
 
             bool RollBack()
             {
+                if (restoreScans) FriendlyAuraScans.Set(true);
                 // The new session header must see the restored spellbook patch.
                 bool reopenLog = stopped > 0 && slots[stopped - 1] == Diagnostics;
                 if (reopenLog) stopped--;
@@ -107,6 +120,7 @@ namespace PerformanceImprove
             if (!Npc.Unload() || !(Merchant?.Unload() ?? true) || !(LoadCleanup?.Unload() ?? true) || !Lifecycle.Unload()) return false;
             if (!LazyPartyBuffs.Unload()) return false;
             if (Spellbook?.Unload() == false || Progression?.Unload() == false || Diagnostics?.Unload() == false) return false;
+            if (!FriendlyAuraScans.Unload()) return false;
             Enabled = false; return true;
         }
         internal void Tick(float delta) { if (Enabled) { Lifecycle.Tick(delta); Npc.Tick(delta); Merchant?.Tick(delta); LoadCleanup?.Tick(delta); Diagnostics?.Tick(delta); } }

@@ -629,6 +629,14 @@ namespace PerformanceImprove
                     "Runs extra CharacterAtlasService updates while waiting on texture compression; pumped {0} times.")
             },
             {
+                "sec.adv.aura_scans.label",
+                new Entry("降低友方光环扫描频率（实验）", "Throttle friendly aura scans (experimental)")
+            },
+            {
+                "sec.adv.aura_scans.hint",
+                new Entry("仅限玩家阵营施放、附着于单位且只给友方加 Buff 的圆柱光环。脚本光环保留原逻辑。战斗每 6 帧、脱战每 20 帧扫描。已有目标可在边界外多保留 5 英尺，可能影响战斗结果。与 WrathTweaks 互斥。", "Only player-faction, ally-only buff cylinders attached to units. Scripted areas keep native behavior. Scans run every 6 frames in combat or 20 outside. Existing targets can retain buffs up to 5 ft beyond the edge. This can affect combat. Unavailable with WrathTweaks.")
+            },
+            {
                 "sec.adv.spellbook_fast.label",
                 new Entry(
                     "复制预览法术书时跳过已学法术",
