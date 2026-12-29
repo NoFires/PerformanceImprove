@@ -62,6 +62,7 @@ namespace PerformanceImprove
         public bool DeferAreaAssetUnload = true;
         // CharGen & Level-Up: batch redundant UpdatePreview rebuilds and reuse recommendation markers.
         public bool FastCharGenAndLevelUp = true;
+        public bool LazyPartyBuffs;
         public bool FastProgressionPanel = false;
         // Runtime/Level-Up fonts: skip O(N^2) runtime kerning rescans on CJK fonts, use 2048@42px atlases, and cache FontMod.
         public bool FastFontRendering = true;
@@ -95,6 +96,13 @@ namespace PerformanceImprove
         internal static bool SkeletonRequested => configuration?.ReuseSkeletonJobs == true;
         private static bool pendingGameplay;
         private static bool pendingSkeleton;
+
+        internal static string LastLog { get; private set; }
+        internal static void Log(string message)
+        {
+            LastLog = message;
+            entry?.Logger.Log(message);
+        }
 
         internal static void ApplyRuntimeSettings()
         {
@@ -162,11 +170,11 @@ namespace PerformanceImprove
                         () => Lifecycle.Unload(entry), delta => Lifecycle.Update(entry, delta)),
                     new FeatureSlot(() => NpcViews.Initialize(entry, NpcOwner, configuration.Npc, "npc-"), value => NpcViews.Toggle(entry, value),
                         () => NpcViews.Unload(entry), delta => NpcViews.Update(entry, delta)),
-                    new FeatureSlot(() => MerchantCleanup.Initialize(entry), MerchantCleanup.Toggle, MerchantCleanup.Unload, _ => { }),
-                    new FeatureSlot(() => SetDiagnostics(true), SetDiagnostics, diagnostics.Unload, delta => diagnostics.Tick(delta)),
-                    new FeatureSlot(() => LoadFeature.Initialize(entry), LoadFeature.Toggle, LoadFeature.Unload, _ => LoadFeature.Tick()),
-                    new FeatureSlot(SpellbookCopy.Install, SpellbookCopy.Toggle, SpellbookCopy.Unload, _ => { }),
-                    new FeatureSlot(FastProgression.Install, FastProgression.Toggle, FastProgression.Unload, _ => { }));
+                    merchant: new FeatureSlot(() => MerchantCleanup.Initialize(entry), MerchantCleanup.Toggle, MerchantCleanup.Unload, _ => { }),
+                    diagnostics: new FeatureSlot(() => SetDiagnostics(true), SetDiagnostics, diagnostics.Unload, delta => diagnostics.Tick(delta)),
+                    loadCleanup: new FeatureSlot(() => LoadFeature.Initialize(entry), LoadFeature.Toggle, LoadFeature.Unload, _ => LoadFeature.Tick()),
+                    spellbook: new FeatureSlot(SpellbookCopy.Install, SpellbookCopy.Toggle, SpellbookCopy.Unload, _ => { }),
+                    progression: new FeatureSlot(FastProgression.Install, FastProgression.Toggle, FastProgression.Unload, _ => { }));
                 if (!EnableFeatures())
                     throw new InvalidOperationException("No selected performance feature could initialize");
                 entry.OnToggle = Toggle;
@@ -240,6 +248,7 @@ namespace PerformanceImprove
 
         private static bool EnableFeatures()
         {
+            if (configuration.LazyPartyBuffs) features.LazyPartyBuffs.Set(true);
             if (configuration.ModTimings && !ModRanking.Start()) entry.Logger.Log("Mod timings: " + ModRanking.Error);
             return features.Enable(configuration.LifecycleCleanup, configuration.DeferredNpcViews,
                 configuration.MerchantSaleCleanup, configuration.Diagnostics, AnyLoadFeatureEnabled(configuration),
@@ -305,6 +314,8 @@ namespace PerformanceImprove
             if (features?.LoadCleanup.Error != null) entry.Logger.Log("Load cleanup: " + features.LoadCleanup.Error);
             if (features?.Diagnostics.Error != null) entry.Logger.Log("Diagnostics: " + (diagnostics?.LastError ?? features.Diagnostics.Error));
             if (features?.Spellbook.Error != null) entry.Logger.Log("Spellbook: " + features.Spellbook.Error);
+            string partyBuffError = LazyPartyBuffsPatch.RuntimeError ?? features?.LazyPartyBuffs.Error;
+            if (partyBuffError != null) entry.Logger.Log("LazyPartyBuffs: " + partyBuffError);
             if (features?.Progression.Error != null) entry.Logger.Log("Progression panel: " + features.Progression.Error);
             if (diagnostics != null && diagnostics.Missing.Count > 0)
                 entry.Logger.Log("Diagnostics: " + diagnostics.Missing.Count + " probe(s) unavailable on this game build.");

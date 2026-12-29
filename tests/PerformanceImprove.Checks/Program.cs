@@ -27,6 +27,15 @@ internal static class Program
     {
         try
         {
+            Check(!new Configuration().LazyPartyBuffs, "party overflow is opt-in");
+            Check(PartyBuffLayout.Visible(false, 6) == 6 && PartyBuffLayout.Visible(false, 7) == 5,
+                "six icons fit and overflow reserves the trigger");
+            Check(PartyBuffLayout.Visible(true, 5) == 0 && PartyBuffLayout.Visible(false, 0) == 0,
+                "pet and empty bars have no main icons");
+            Check(PartyBuffLayout.Required(false, 30, false) == 5 && PartyBuffLayout.Required(false, 30, true) == 30 &&
+                PartyBuffLayout.Required(true, 30, false) == 0 && PartyBuffLayout.Required(true, 30, true) == 30,
+                "collapse and expand size the party and pet widget pools");
+            PartyBuffChecks.Run(Check);
             RuntimeBudgetChecks.Run(Check);
             GameplayChecks.Run(Check);
             FrustumChecks.Run(Check);
@@ -133,6 +142,15 @@ internal static class Program
             Check(group.Enable(false, false, progression: true) && group.Progression.Active &&
                 group.Disable() && !group.Progression.Active && group.Unload() && !group.Progression.Initialized,
                 "only the progression panel can be selected and released independently");
+
+            calls.Clear();
+            group = new FeatureGroup(new Fake("life", calls).Slot(), new Fake("npc", calls).Slot(),
+                lazyPartyBuffs: new Fake("buffs", calls).Slot());
+            Check(group.LazyPartyBuffs.Set(true) && group.Enable(true, true) && group.Disable() &&
+                !group.LazyPartyBuffs.Active && group.Unload() && !group.LazyPartyBuffs.Initialized &&
+                calls.SequenceEqual(new[] { "buffs:init", "life:init", "npc:init", "npc:False", "life:False",
+                    "buffs:False", "npc:unload", "life:unload", "buffs:unload" }),
+                "party buffs follow host enable, disable and unload order");
 
             var configuration = new Configuration { LifecycleCleanup = false, DeferredNpcViews = true };
             configuration.Npc.ProfileOnly = true; configuration.Npc.AllNonPartyNpcs = false; configuration.Npc.PrewarmRadius = 73;

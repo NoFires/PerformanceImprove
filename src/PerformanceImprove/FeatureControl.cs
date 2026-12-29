@@ -40,10 +40,25 @@ namespace PerformanceImprove
     internal sealed class FeatureGroup
     {
         internal readonly FeatureSlot Lifecycle, Npc, Merchant, Diagnostics, LoadCleanup, Spellbook, Progression;
+        internal readonly FeatureSlot LazyPartyBuffs;
         internal bool Enabled { get; private set; }
-        internal FeatureGroup(FeatureSlot lifecycle, FeatureSlot npc, FeatureSlot merchant = null, FeatureSlot diagnostics = null,
-            FeatureSlot loadCleanup = null, FeatureSlot spellbook = null, FeatureSlot progression = null)
-        { Lifecycle = lifecycle; Npc = npc; Merchant = merchant; Diagnostics = diagnostics; LoadCleanup = loadCleanup; Spellbook = spellbook; Progression = progression; }
+        internal FeatureGroup(FeatureSlot lifecycle, FeatureSlot npc,
+            FeatureSlot merchant = null, FeatureSlot diagnostics = null,
+            FeatureSlot loadCleanup = null,
+            FeatureSlot spellbook = null,
+            FeatureSlot progression = null,
+            FeatureSlot lazyPartyBuffs = null)
+        {
+            Lifecycle = lifecycle;
+            Npc = npc;
+            Merchant = merchant;
+            Diagnostics = diagnostics;
+            LoadCleanup = loadCleanup;
+            Spellbook = spellbook;
+            Progression = progression;
+            LazyPartyBuffs = lazyPartyBuffs ?? new FeatureSlot(
+                LazyPartyBuffsPatch.Install, LazyPartyBuffsPatch.Toggle, LazyPartyBuffsPatch.Unload, _ => { });
+        }
         internal bool Enable(bool lifecycle, bool npc, bool merchant = false, bool diagnostics = false, bool loadCleanup = false,
             bool spellbook = false, bool progression = false)
         {
@@ -59,13 +74,13 @@ namespace PerformanceImprove
             // One feature may remain usable if another's runtime layout is incompatible.
             Enabled = !(lifecycle || npc || merchant || diagnostics || loadCleanup || spellbook || progression) ||
                 Lifecycle.Active || Npc.Active || Merchant?.Active == true || LoadCleanup?.Active == true ||
-                Spellbook?.Active == true || Progression?.Active == true || Diagnostics?.Active == true;
+                LazyPartyBuffs.Active || Spellbook?.Active == true || Progression?.Active == true || Diagnostics?.Active == true;
             return Enabled;
         }
         internal bool Disable(Func<bool> stopDispatcher = null)
         {
             // Restore models first and keep observing until teardown finishes.
-            var slots = new[] { Npc, Merchant, LoadCleanup, Lifecycle, Spellbook, Progression, Diagnostics };
+            var slots = new[] { Npc, Merchant, LoadCleanup, Lifecycle, LazyPartyBuffs, Spellbook, Progression, Diagnostics };
             int stopped = 0;
             foreach (var slot in slots)
             {
@@ -90,6 +105,7 @@ namespace PerformanceImprove
         internal bool Unload()
         {
             if (!Npc.Unload() || !(Merchant?.Unload() ?? true) || !(LoadCleanup?.Unload() ?? true) || !Lifecycle.Unload()) return false;
+            if (!LazyPartyBuffs.Unload()) return false;
             if (Spellbook?.Unload() == false || Progression?.Unload() == false || Diagnostics?.Unload() == false) return false;
             Enabled = false; return true;
         }
