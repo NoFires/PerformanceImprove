@@ -16,16 +16,22 @@ namespace PerformanceImprove.LoadCleanup
     // Compare three successive transitions without retaining area or scene references.
     internal struct MemoryGrowth
     {
-        private long unity, mono, lastUnity, lastMono;
-        internal bool Observe(long reserved, long heap)
+        private long unity, mono, process, lastUnity, lastMono, lastProcess;
+
+        private static bool Rising(long first, long second, long current, int threshold) =>
+            first > 0 && second > first && current > second && current - first >= threshold;
+
+        internal bool Observe(long reserved, long heap, long privateMb = 0)
         {
             if (reserved <= 0 || heap <= 0) { this = default; return false; }
-            bool pressure = (lastUnity > 0 && reserved > unity && unity > lastUnity && reserved - lastUnity >= 512) ||
-                (lastMono > 0 && heap > mono && mono > lastMono && heap - lastMono >= 384);
+            bool pressure = Rising(lastUnity, unity, reserved, 512) ||
+                Rising(lastMono, mono, heap, 384) || Rising(lastProcess, process, privateMb, 896);
             lastUnity = pressure ? 0 : unity;
             lastMono = pressure ? 0 : mono;
+            lastProcess = pressure ? 0 : process;
             unity = reserved;
             mono = heap;
+            process = privateMb;
             return pressure;
         }
     }
@@ -52,6 +58,7 @@ namespace PerformanceImprove.LoadCleanup
         private static UnityModManager.ModEntry entry;
         private static Harmony harmony;
         private static bool enabled;
+        private static bool responsiveLoading;
         private static volatile bool skipNormalSecond = true;
         private static volatile bool skipSaveLoadFirst;
         private static volatile bool deferAreaAssetUnload;
@@ -137,6 +144,7 @@ namespace PerformanceImprove.LoadCleanup
                     entry?.Logger.Log("Fast blueprint loading could not be installed; other features keep working.");
                 if (!SaveGcSkip.Initialize(entry, SaveGcSkip.Enabled))
                     entry?.Logger.Log("Save GC skip could not be installed; other features keep working.");
+                ConfigureResponsiveLoading(responsiveLoading);
                 entry?.Logger.Log("Area-load cleanup skip controller installed (normal duplicate skip=" + skipNormalSecond
                     + ", save-load first pass only on >= " + SaveLoadSkipMinimumMemoryMb + " MB).");
                 return true;
@@ -167,12 +175,20 @@ namespace PerformanceImprove.LoadCleanup
             FastFontRendering.Toggle(value);
             FastBlueprintLoading.Toggle(value);
             SaveGcSkip.Toggle(value);
+            ConfigureResponsiveLoading(responsiveLoading);
             if (!value)
             {
                 consecutiveSmartSkips = 0;
                 State.Reset();
             }
             return true;
+        }
+
+        internal static void ConfigureResponsiveLoading(bool value)
+        {
+            responsiveLoading = value;
+            if (enabled && value) LoadWait.Install(entry);
+            else LoadWait.Unload();
         }
 
         internal static bool ConfigureTexture(bool enabled, int burst)
@@ -352,6 +368,7 @@ namespace PerformanceImprove.LoadCleanup
         {
             growth = default;
             enabled = false;
+            LoadWait.Unload();
             TextureBurst.Unload();
             SaveUpgrade.Unload();
             LegacyEnchantmentTolerance.Unload();
@@ -400,6 +417,12 @@ namespace PerformanceImprove.LoadCleanup
             }
         }
 
+        private static long ReadPrivateMemoryMb()
+        {
+            Diagnostics.ProcessMemory.Read(null, out long privateBytes, out _);
+            return privateBytes / (1024L * 1024L);
+        }
+
         private static void LoadAreaPrefix(object[] __args)
         {
             if (!enabled || State.Tracking || __args == null || __args.Length != LoadAreaSignature.Length ||
@@ -407,6 +430,7 @@ namespace PerformanceImprove.LoadCleanup
                 !Enum.IsDefined(typeof(AutoSaveMode), __args[2]) ||
                 !(__args[3] is bool forceUnload) || (__args[4] != null && !(__args[4] is SaveInfo)))
             {
+                growth = default;
                 DeadCorpseCleanup.ClearPending();
                 State.BeginPasses(false, false);
                 return;
@@ -430,7 +454,7 @@ namespace PerformanceImprove.LoadCleanup
             if (!targetArea.IsGlobalMap && (isNormal ? deferAreaAssetUnload && skipSecond : skipSaveLoadFirst))
             {
                 SafeReadMemoryMb(out long reservedMb, out long monoMb);
-                if (MonitorGrowth && growth.Observe(reservedMb, monoMb))
+                if (MonitorGrowth && growth.Observe(reservedMb, monoMb, ReadPrivateMemoryMb()))
                 {
                     GuardedLoads++;
                     consecutiveSmartSkips = 0;

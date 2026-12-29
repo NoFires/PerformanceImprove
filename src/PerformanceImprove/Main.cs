@@ -25,6 +25,7 @@ namespace PerformanceImprove
         public bool RuntimeOptimizations = true;
         public bool SharedFrameBudget = true;
         public bool ReuseSkeletonJobs = false;
+        public bool EarlyLightJobs;
         public bool ModTimings = false;
         public bool AdaptiveNpcWarmup = true;
         public bool NpcDetails = false;
@@ -38,6 +39,7 @@ namespace PerformanceImprove
         public bool SkipNoOpSaveUpgrades = true;
         public int DiagnosticsSampleSeconds = 15;
         public bool FastTextureWait = true;
+        public bool DirectTextureReadback;
         public int TextureWaitBurst = 4;
         public int DiagnosticsMaxMegabytes = 32;
         public bool FriendlyAuraScans;
@@ -67,10 +69,11 @@ namespace PerformanceImprove
         public bool FastProgressionPanel = false;
         // Runtime/Level-Up fonts: skip O(N^2) runtime kerning rescans on CJK fonts, use 2048@42px atlases, and cache FontMod.
         public bool FastFontRendering = true;
-        // Startup (16+ GB for full pack buffer): compiled factories, TypeId cache, in-memory bbp pack & tag cache.
+        // Startup (16+ GB for read-only mapping): compiled factories, TypeId cache, bbp view and tag cache.
         public bool FastBlueprintLoading = true;
         // Saving / AutoSave: skip synchronous main-thread GC.Collect inside SaveManager.SaveRoutine.
         public bool SkipSaveGc = true;
+        public bool ResponsiveLoading = true;
         // Loading screens: unblock after nearby reflection probes finish, letting distant probes finish after load.
         public bool DeferDistantReflectionProbes = true;
         // Incremental GC managed through boot.config with crash-streak auto-rollback protection.
@@ -97,6 +100,7 @@ namespace PerformanceImprove
         internal static bool SkeletonRequested => configuration?.ReuseSkeletonJobs == true;
         private static bool pendingGameplay;
         private static bool pendingSkeleton;
+        private static bool pendingLights;
 
         internal static string LastLog { get; private set; }
         internal static void Log(string message)
@@ -111,14 +115,16 @@ namespace PerformanceImprove
             pendingGameplay = RuntimeOptimizations;
             pendingSkeleton = configuration.ReuseSkeletonJobs;
             if (!pendingSkeleton) SkeletonBuffer.Enabled = false;
+            pendingLights = configuration.EarlyLightJobs;
+            if (!pendingLights) LightJobs.Enabled = false;
             NpcViews.RuntimeOptimizations = RuntimeOptimizations;
             BackgroundBudget.Configure(configuration.SharedFrameBudget);
         }
 
         private static void DisableRuntime()
         {
-            pendingGameplay = pendingSkeleton = false;
-            SkeletonBuffer.Enabled = RuntimeOptimizations = NpcViews.RuntimeOptimizations = false;
+            pendingGameplay = pendingSkeleton = pendingLights = false;
+            LightJobs.Enabled = SkeletonBuffer.Enabled = RuntimeOptimizations = NpcViews.RuntimeOptimizations = false;
             BackgroundBudget.Configure(false);
         }
 
@@ -130,7 +136,7 @@ namespace PerformanceImprove
                 config.SmoothSelectionAndOvertips || config.CleanDeadCorpsesOnWorldMap ||
                 config.DeferAreaAssetUnload || config.FastCharGenAndLevelUp ||
                 config.FastFontRendering || config.ReuseCharacterAtlases || config.FastCustomNpcPortraits ||
-                config.FastBlueprintLoading || config.SkipSaveGc || config.DeferDistantReflectionProbes);
+                config.FastBlueprintLoading || config.SkipSaveGc || config.ResponsiveLoading || config.DeferDistantReflectionProbes);
 
         public static bool Load(UnityModManager.ModEntry modEntry)
         {
@@ -158,6 +164,7 @@ namespace PerformanceImprove
                 LoadFeature.ConfigureFastCharGen(configuration.FastCharGenAndLevelUp);
                 LoadFeature.ConfigureFastFontRendering(configuration.FastFontRendering);
                 LoadFeature.ConfigureFastBlueprintLoading(configuration.FastBlueprintLoading);
+                LoadFeature.ConfigureResponsiveLoading(configuration.ResponsiveLoading);
                 LoadFeature.ConfigureDistantReflectionBake(configuration.DeferDistantReflectionProbes);
                 diagnostics = new Diagnostics.ProbeHost(entry, configuration.DiagnosticsSampleSeconds, configuration.DiagnosticsMaxMegabytes)
                 { Lightweight = configuration.DiagnosticsLightweight, MainThreadDiagnostics = configuration.MainThreadDiagnostics };
@@ -183,7 +190,8 @@ namespace PerformanceImprove
                 {
                     if (!features.Unload()) return false;
                     DisableRuntime();
-                    if (!ModRanking.Stop() || !GameplayOptimizer.Unload() || !FrustumBuffer.Unload() || !SkeletonBuffer.Unload())
+                    if (!ModRanking.Stop() || !GameplayOptimizer.Unload() || !FrustumBuffer.Unload() ||
+                        !SkeletonBuffer.Unload() || !LightJobs.Unload())
                         return false;
                     WrathDeferredNpcViews.NpcDiagnostics.Enabled = false;
                     GcTuning.Main.Unload();
@@ -204,6 +212,11 @@ namespace PerformanceImprove
                     {
                         pendingSkeleton = false;
                         SkeletonBuffer.Enabled = SkeletonBuffer.Install(entry);
+                    }
+                    if (pendingLights)
+                    {
+                        pendingLights = false;
+                        LightJobs.Enabled = LightJobs.Install(entry);
                     }
                     BackgroundBudget.Current?.Begin(Time.unscaledDeltaTime * 1000.0, BackgroundBudget.UnderPressure());
                     features.Tick(delta);
@@ -261,6 +274,7 @@ namespace PerformanceImprove
         {
             NpcViews.AdaptiveWarmup = configuration.AdaptiveNpcWarmup;
             LoadCleanup.AtlasReuse.Enabled = configuration.ReuseCharacterAtlases;
+            LoadCleanup.DxtReadback.Enabled = configuration.DirectTextureReadback;
             LoadCleanup.PortraitFastPath.Enabled = configuration.FastCustomNpcPortraits;
             LoadFeature.Configure(configuration.SkipFirstCleanupOnSaveLoad);
             LoadFeature.ConfigureTexture(configuration.FastTextureWait, configuration.TextureWaitBurst);

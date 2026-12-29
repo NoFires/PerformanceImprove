@@ -18,7 +18,11 @@ PerformanceImprove is a Unity Mod Manager performance and diagnostic suite for *
 - **Shared frame budget** spreads optional prewarming over multiple frames. When available physical memory or commit headroom runs low, the memory guard keeps native cleanups and limits preloading.
 - **Main thread diagnostics** show CPU time, controller timings and long frames. Missing allocation samples stay marked as unavailable. Enable this option in detailed mode for comparisons.
 - **Skeleton job buffer reuse** is experimental and disabled by default. The game retains ownership of its native allocations.
-- **Optional party UI and aura changes** by [cccccjjjjoker](https://github.com/cccccjjjjoker) load extra buff icons on expansion and reduce scans for simple allied buff cylinders. Both are off by default. Aura timing and the 5 ft exit margin can affect combat.
+- **Responsive loading** keeps the loading screen updating while the game reads a save in the background. Enabled by default. Total load time may stay the same.
+- **Parallel character texture compression** shares the existing `FastTextureWait` switch. During the texture wait, PCs with at least eight logical processors can split large DXT5 textures between two workers. The game applies the results.
+- **Memory management** uses a read-only blueprint file mapping where supported and tracks private memory growth across area changes. Experimental direct texture readback is off by default. To try it, enable the atlas queue, disable atlas reuse and restart.
+- **Early lighting job dispatch** lets Unity start lighting work while the main thread prepares the remaining render passes. This experimental option can increase CPU use and is off by default.
+- **Optional party UI and aura optimizations** load extra buff icons on expansion and skip redundant lookups for rejected area targets. Both default to off. The game controls scan timing and range. Thanks to [cccccjjjjoker](https://github.com/cccccjjjjoker) for the party UI and original aura contributions.
 
 ## What's new in 0.10.0
 
@@ -38,7 +42,7 @@ These older measurements predate the 0.9.0 and 0.10.0 safety checks. They used a
 | :--- | :---: | :--- | :--- |
 | **CharGen / Level-Up & Scrolling (`FastCharGenAndLevelUp`)** | `On` | **`TooltipDataChanged` 4,855 ms → 220 ms** | Batches `UpdatePreview`, reuses recommendation markers, deduplicates searches, filters still-visible entries in `VirtualListElementsWalker.UpdateUsually` to eliminate UP-scroll visible view steals (`GoUp` 0.066 ms vs `GoDown` 0.065 ms), debounces wheel hover tooltips & phase `OnPointerExit`, cleans hover state on `DetachView`, and deduplicates `InfoSectionVM` rebuilds. |
 | **Dynamic Font Rendering (`FastFontRendering`)** | `On` | **508–515 glyphs prewarmed in 67–68 ms** | Resizes dynamic TMP atlas (`36 px` / `2048×2048`), caches `FontMod` mappings, skips kerning rescans, batches glyph loads, and prewarms active fonts cleanly. |
-| **Fast Blueprint Loading (`FastBlueprintLoading`)** | `On` | **228 MB pack in 67–202 ms; 18–19 tag caches in 37–73 ms** | Buffers blueprint packs in memory, compiles fast factories & `TypeId` cache, and caches encyclopedia tags. |
+| **Fast Blueprint Loading (`FastBlueprintLoading`)** | `On` | Avoids a 228.76 MiB managed array on the tested pack | Maps the file read-only during startup, caches constructors and types, and bounds temporary encyclopedia text. |
 | **Save GC Skip (`SaveGcSkip`)** | `On` | **Skips blocking save-time `GC.Collect`** | Removes synchronous main-thread `GC.Collect()` inside `SaveManager`'s save coroutine. |
 | **Old-Save Speedup (`SkipNoOpSaveUpgrades`)** | `On` | **~100 s → ~5 s** (~20× faster) | Tested on a 32 MB pre-TTT save (`96.9 s` baseline; controlled A/B `102.8 s → 5.1 s`, `333/338` files skipped). Saves with TTT `-117` already load in ~`2.2 s`. |
 | **Faster Area Transitions (`SkipDuplicateLoadCleanup`)** | `On` | **~3.3 s saved** per transition (**9.9 s → 6.6 s**) | Skips the duplicate second `UnloadUnusedAssetsCoroutine` pass on normal area transitions. |
@@ -63,7 +67,7 @@ These older measurements predate the 0.9.0 and 0.10.0 safety checks. They used a
 ### Out-of-the-Box Optimizations (Default: On)
 - **CharGen, Level-Up & Smooth Scrolling (`FastCharGenAndLevelUp`)**: Batches `UpdatePreview` copies, reuses `RecommendationMarkerVM`, deduplicates feature-search rebuilds, eliminates `VirtualList` stationary-drag/UP-scroll view-stealing (`UpdateUsually` buffer filtering + `RectTransform` diffing), debounces wheel hover tooltips & phase `OnPointerExit`, cleans hover state on `VirtualListElement.DetachView`, and deduplicates `InfoSectionVM.SetTemplate` rebuilds both by reference and by `TooltipTemplateLevelUp` class identity.
 - **Dynamic TMP Font Rendering (`FastFontRendering`)**: Tunes dynamic TMP atlas sizing (`36 px` / `2048×2048`), skips redundant kerning rescans, caches `FontMod` mappings, throttles font disk saves, batches glyph loads in `TMP_Text.ParseInputText`, and prewarms active fonts during class selection.
-- **Fast blueprint loading and save GC (`FastBlueprintLoading`, `SkipSaveGc`)**. Caches the blueprint pack on supported systems and skips a single verified collection in the save coroutine when [memory checks](docs/load-cleanup.md) pass.
+- **Fast blueprint loading and save GC (`FastBlueprintLoading`, `SkipSaveGc`)**. Maps the blueprint pack on supported systems and skips a single verified collection in the save coroutine when [memory checks](docs/load-cleanup.md) pass.
 - **Old-Save Speedup & Transitions (`SkipNoOpSaveUpgrades`, `SkipDuplicateLoadCleanup`, `DeferAreaAssetUnload`, `SkipFirstCleanupOnSaveLoad`)**: Skips TTT `-117` no-op migrations, removes duplicate area-transition asset cleanups, and defers pass-1 unloads within safe memory thresholds.
 - **Drezen NPC Models, Placeholders & Probe Bakes (`DeferredNpcViews`, `Npc.DeferPlaceholders`, `Npc.AllPeacefulAreas`, `LazyPlaceholderLevelUp`, `FastReflectionProbeBake`, `DeferDistantReflectionProbes`)**: Defers distant non-hostile NPC views and placeholder level-ups with 45 m prewarm & frame/atlas backpressure throttling, plus fast `AllFacesAtOnce` loading reflection bakes with distant-probe deferral.
 - **Startup Mod Opts, Incremental GC, Selection/Overtips, Corpse & Merchant Cleanup & Diagnostics**: Defers `CustomNpcPortraits.popUnitNames()`, speeds up `CodexLib.BpCache`, manages `gc-max-time-slice` with `GcGuard.json` crash rollback, removes selection/overtip/DOTween storms, trims safe vendor & World-Map corpse junk (**sold stacks cannot be bought back**), and logs timings/frames/memory to `Mods/PerformanceImprove/Logs/perf-*.jsonl`.
@@ -102,7 +106,9 @@ These older measurements predate the 0.9.0 and 0.10.0 safety checks. They used a
 - 默认优化职业、增益和指令查询，复用视锥平面、字体及法术书的临时缓冲区，减少 NPC 扫描的重复工作。其他 MOD 已修改的查询会单独跳过。
 - 远处 NPC、字体预热和后台补级共享帧预算。系统内存紧张时优先保留清理，战斗和对话所需的单位仍立即恢复。
 - 可选主线程诊断能查看 CPU 时间、控制器耗时和长帧。骨骼任务缓冲区复用属于实验功能，两项均默认关闭。详见[测量方法](docs/diagnostics-log.md)和[验证记录](docs/verification-0.11.0.md)。
-- 感谢 [cccccjjjjoker](https://github.com/cccccjjjjoker) 贡献队伍状态图标按需加载和友方光环降频，两项默认关闭。只有符合条件的纯 Buff 圆柱光环会降频，生效延迟和 5 英尺退出缓冲可能影响战斗。
+- 默认开启读档画面刷新，后台任务还没完成时主线程可以继续更新画面。读档总时间可能不变。另有提前提交光照任务的实验选项，可能增加 CPU 开销，默认关闭。
+- 沿用默认开启的贴图队列加速开关 `FastTextureWait`。至少有 8 个逻辑处理器时，在加载画面等待贴图期间并行压缩大尺寸 DXT5 图层，游戏仍负责回读、应用和释放贴图。
+- 感谢 [cccccjjjjoker](https://github.com/cccccjjjjoker) 贡献队伍图标按需加载和最初的光环优化。新版光环优化保留原版扫描时机和范围，跳过无用的目标查找，减少临时分配。两项默认关闭。
 
 ### v0.10.0 变化
 
@@ -118,6 +124,7 @@ These older measurements predate the 0.9.0 and 0.10.0 safety checks. They used a
 ### v0.8.x 历史记录（50–52 Mod 本机环境）
 *   **开卡 / 升级界面与鼠标滚轮丝滑滚动（`FastCharGenAndLevelUp`，默认开）**：批处理 `UpdatePreview` 深拷贝、复用推荐标记并跳过重复搜索重建；根除 `VirtualList` 向上滚轮抢占底部可见视图问题，在滚轮冷却窗内延迟 Tooltip 并抑制阶段 `OnPointerExit` 同步重建，叠加 `InfoSectionVM` 同语义类模板去重。`TooltipDataChanged` 由 **4,855.1 ms（315 次）降至 219.8 ms（13 次）**，`GoUp`（83 次均耗 **0.066 ms**）与 `GoDown`（88 次均耗 **0.065 ms**）表现一致。
 *   **动态字体图集与热预热优化（`FastFontRendering`，默认开）**：调整 `TMP_FontAsset` 图集（`36 px` / `2048×2048`）、缓存 `FontMod` 映射、跳过冗余字距重扫并批量预加载缺字，活跃字体预热 `508–515` 字仅需 **67–68 ms**。
-*   **蓝图包加速、保存去 GC 与远距探针延后（`FastBlueprintLoading`、`SaveGcSkip`、`DeferDistantReflectionProbes`，默认开）**：`228 MB` 蓝图包内存缓冲耗时 **67–202 ms**、百科标签缓存 **37–73 ms**；跳过保存时主线程同步 `GC.Collect()`；近景反射探针完成后即放行加载界面。
+*   **蓝图加载和内存管理**。启动时尝试只读映射蓝图包，避免在托管堆上创建整包数组。进入主菜单后释放映射和临时索引。内存紧张时保留原版清理，暂停额外的贴图队列推进。另有默认关闭的[直接回读选项](docs/load-cleanup.md)。
+*   **保存和远距探针**。内存充足时允许跳过存档时的一次同步 `GC.Collect()`。近景反射探针完成后即放行加载界面。
 *   **原有核心与长期优化延续（18 项性能优化全部默认开启，仅调试与兼容开关默认关闭）**：缺 TTT 32 MB 老存档读档 **102.8 s → 5.1 s**；DLC2 切图 **9.9 s → 6.6 s**；大内存智能延后卸载使眷泽城重返 **13.95 s → 10.49 s（-24.8%）**；占位 NPC `BecomeUnit` **7,040 ms → 1,499–1,752 ms（-75%～-79%）**；68 颗探针烘焙 **2.35–2.43 s**；增量 GC（3 ms 切片 + `GcGuard` 自动回退）、头像居中重选去重、回世界地图普通死尸精简及商人杂物清理（**清理后无法回购**）。
 *   **0.8.1 离线校验**：全部 7 项托管测试套件 **832 项检查** + 独立 NPC 套件 135 项 + `analyze_performance_log.py --selftest` 全部通过，0 警告 / 0 错误。

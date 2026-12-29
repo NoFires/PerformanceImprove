@@ -34,11 +34,12 @@ namespace PerformanceImprove.LoadCleanup
         private static UnityModManager.ModEntry entry;
         private static bool installed;
         private static Type iteratorType;
-        private static bool windowOpen;
+        private static volatile bool windowOpen;
         private static long windowStart;
 
-        internal static bool Enabled = false;
-        internal static bool RuntimeOn = true;
+        internal static volatile bool Enabled = false;
+        internal static volatile bool RuntimeOn = true;
+        internal static bool Compressing => windowOpen && Enabled && RuntimeOn;
         internal static int Burst = 4;
         [ThreadStatic] internal static bool Active;
         [ThreadStatic] internal static bool Reentering;
@@ -85,6 +86,7 @@ namespace PerformanceImprove.LoadCleanup
                     prefix: new HarmonyMethod(typeof(TextureBurst), nameof(TickPrefix)),
                     finalizer: new HarmonyMethod(typeof(TextureBurst), nameof(TickFinalizer)));
                 harmony.Patch(update, postfix: new HarmonyMethod(typeof(TextureBurst), nameof(UpdatePostfix)));
+                DxtWorker.Install(harmony, entry);
                 tickInfo = Harmony.GetPatchInfo(tick);
                 installed = true;
                 entry?.Logger.Log("Texture burst installed: wait window follows LoadingProcess.TickLoading for " + iteratorType.Name + ".");
@@ -180,7 +182,8 @@ namespace PerformanceImprove.LoadCleanup
         private static void UpdatePostfix(CharacterAtlasService __instance)
         {
             if (__instance == null) return;
-            if (!ShouldPump(Enabled, RuntimeOn, Active, Reentering)) return;
+            if (!ShouldPump(Enabled, RuntimeOn, Active, Reentering) ||
+                (Main.MonitorGrowth && BackgroundBudget.UnderPressure())) return;
             Reentering = true;
             try
             {

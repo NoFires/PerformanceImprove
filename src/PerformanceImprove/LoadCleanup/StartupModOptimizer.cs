@@ -114,6 +114,16 @@ namespace PerformanceImprove.LoadCleanup
             RuntimeOn = value;
         }
 
+        internal static void ReleaseCodexIndexes()
+        {
+            // Late additions rebuild only the needed sets from CodexLib's lists.
+            lock (Sync)
+            {
+                foreach (CodexTarget target in CodexTargets.Values)
+                    target.SeenByType.Clear();
+            }
+        }
+
         internal static void Unload()
         {
             PortraitFastPath.Unload();

@@ -60,6 +60,10 @@ namespace PerformanceImprove
                 "Already patched queries are skipped individually. Slow frames or low system memory reduce prewarming. Required actors remain immediate.") },
             { "runtime.skeleton", new Entry("实验性复用角色骨骼任务缓冲区（出现动画异常时关闭）",
                 "Experimental skeleton job buffer reuse (disable if animation issues appear)") },
+            { "runtime.lights", new Entry("提前提交光照任务（实验性，可能增加 CPU 开销）",
+                "Dispatch lighting jobs early (experimental, may increase CPU use)") },
+            { "runtime.lights_stats", new Entry("光照任务提前提交 {0}，已提交 {1} 次",
+                "Early lighting dispatch {0}    Batches submitted {1}") },
             { "runtime.skeleton_stats", new Entry("骨骼缓冲区 {0}，已借用 {1} 次，最近请求 {2}，容量 {3}",
                 "Skeleton buffer {0}    Reused {1} times    Last request {2}    Capacity {3}") },
             { "runtime.thread", new Entry("主线程和游戏控制器计时（详细诊断）",
@@ -264,6 +268,18 @@ namespace PerformanceImprove
                     "Smart unload deferral: deferred {0} (current streak {1} / {2})")
             },
             {
+                "sec.loading.responsive.label",
+                new Entry(
+                    "读档时让主线程继续刷新加载画面",
+                    "Keep the loading screen responsive during threaded save loading")
+            },
+            {
+                "sec.loading.responsive.hint",
+                new Entry(
+                    "当前状态 {0}。后台任务尚未完成时，下一帧再检查。已让出 {1} 帧，读档总时间可能不变。",
+                    "Status {0}. Checks pending work again next frame. Frames yielded {1}. Total load time may stay the same.")
+            },
+            {
                 "sec.loading.save_gc.label",
                 new Entry(
                     "跳过存档/自动存档期间的主线程强制 GC.Collect",
@@ -320,14 +336,14 @@ namespace PerformanceImprove
             {
                 "sec.loading.fast_bp.hint",
                 new Entry(
-                    "用编译委托替换逐对象反射构造、缓存 TypeId 与 Guid 缓冲；≥16 GB 内存启动期将 blueprints-pack.bbp 预读入内存并缓存百科正则，进主菜单后立即释放。",
-                    "Replaces per-object reflection instantiation with compiled factories, caches TypeId lookups, buffers blueprints-pack.bbp in RAM until MainMenu on >=16 GB systems, and memoizes startup encyclopedia tags.")
+                    "缓存构造委托和类型查找。内存至少 16 GB 时尝试只读映射蓝图包。进入主菜单后释放映射和临时索引。",
+                    "Caches constructors and type lookups. On systems with at least 16 GB of RAM, tries a read-only blueprint file mapping. Releases the view and temporary indexes at the main menu.")
             },
             {
                 "sec.loading.fast_bp.stats",
                 new Entry(
-                    "蓝图加载统计：内存包读取 {0} 条 | 编译构造 {1} 次 | 引用 {2} | 类型缓存 {3} | 词条命中 {4}",
-                    "Blueprint load stats: mempack {0} | compiled new {1} | refs {2} | types {3} | tag hits {4}")
+                    "映射读取 {0} 条 | 编译构造 {1} 次 | 引用 {2} | 类型缓存 {3} | 词条命中 {4}",
+                    "Mapped reads {0} | compiled new {1} | refs {2} | types {3} | tag hits {4}")
             },
             {
                 "sec.loading.startup_stats",
@@ -617,6 +633,15 @@ namespace PerformanceImprove
                 new Entry("附加优化选项", "Additional Optimizations")
             },
             {
+                "sec.adv.direct_readback.label",
+                new Entry("直接回读角色大图（实验，重启生效）", "Direct atlas readback (experimental, restart required)")
+            },
+            {
+                "sec.adv.direct_readback.hint",
+                new Entry("需开启贴图队列加速，关闭图集复用并重启。至少 8 个逻辑处理器。完成 {0} 次，失败 {1} 次。",
+                    "Requires atlas queue acceleration, atlas reuse off, a restart and 8+ logical processors. Completed {0}, failed {1}.")
+            },
+            {
                 "sec.adv.fast_texture.label",
                 new Entry(
                     "加载时加速角色贴图图集队列",
@@ -625,16 +650,16 @@ namespace PerformanceImprove
             {
                 "sec.adv.fast_texture.hint",
                 new Entry(
-                    "纹理压缩等待期间每帧多推进图集队列；本次会话已额外推进 {0} 次。",
-                    "Runs extra CharacterAtlasService updates while waiting on texture compression; pumped {0} times.")
+                    "等待贴图压缩时推进队列。至少 8 个逻辑处理器时可并行压缩大图。本次额外推进 {0} 次，辅助线程完成 {1} 个分块。",
+                    "Advances the atlas queue while loading. With 8 or more logical processors, large textures can use parallel compression. Extra updates {0}, blocks finished by helpers {1}.")
             },
             {
                 "sec.adv.aura_scans.label",
-                new Entry("降低友方光环扫描频率（实验）", "Throttle friendly aura scans (experimental)")
+                new Entry("精简光环目标检查", "Optimize aura target checks")
             },
             {
                 "sec.adv.aura_scans.hint",
-                new Entry("仅限玩家阵营施放、附着于单位且只给友方加 Buff 的圆柱光环。脚本光环保留原逻辑。战斗每 6 帧、脱战每 20 帧扫描。已有目标可在边界外多保留 5 英尺，可能影响战斗结果。与 WrathTweaks 互斥。", "Only player-faction, ally-only buff cylinders attached to units. Scripted areas keep native behavior. Scans run every 6 frames in combat or 20 outside. Existing targets can retain buffs up to 5 ft beyond the edge. This can affect combat. Unavailable with WrathTweaks.")
+                new Entry("光环和其他区域效果照常扫描。跳过已判定不合格目标的名单查找，减少无需法术抗力检定时的临时分配。保留原版范围、免疫和回合规则。与 WrathTweaks 互斥。", "Keep native scan timing and range for auras and other area effects. Skip roster searches for rejected targets and reduce allocations when no spell resistance roll is needed. Immunity and round rules are unchanged. Unavailable with WrathTweaks.")
             },
             {
                 "sec.adv.spellbook_fast.label",

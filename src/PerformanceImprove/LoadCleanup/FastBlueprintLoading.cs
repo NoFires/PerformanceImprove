@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.IO.MemoryMappedFiles;
 using System.Linq;
 using System.Reflection;
 using System.Reflection.Emit;
@@ -32,8 +33,7 @@ namespace PerformanceImprove.LoadCleanup
     ///    with compiled <see cref="DynamicMethod"/> factories.
     /// 2. Caches <see cref="PrimitiveSerializer.ReadType"/> GUID-to-Type lookups in a <see cref="ConcurrentDictionary{Guid,Type}"/>
     ///    and reuses <c>m_GuidBuffer</c> in <see cref="PrimitiveSerializer.BlueprintReference"/>.
-    /// 3. Pre-reads <c>blueprints-pack.bbp</c> into memory on &gt;= 16 GB RAM machines until <c>MainMenu.Start</c>,
-    ///    eliminating tens of thousands of small 4 KB FileStream seeks, then frees the buffer before gameplay.
+    /// 3. Maps <c>blueprints-pack.bbp</c> read-only until <c>MainMenu.Start</c> to avoid a pack-sized managed array.
     /// 4. Temporarily memoizes third-party <c>TagEncyclopediaEntries(string)</c> regex work during startup
     ///    and drops the cache once <c>MainMenu.Start</c> finishes.
     /// </summary>
@@ -49,7 +49,6 @@ namespace PerformanceImprove.LoadCleanup
             new ConcurrentDictionary<Guid, Type>();
 
         private static readonly object PackStateLock = new object();
-        private static MemoryStream memStream;
         private static BinaryReader memReader;
         private static ReflectionBasedSerializer memSerializer;
         private static BlueprintsCache startupPackInstance;
@@ -66,6 +65,7 @@ namespace PerformanceImprove.LoadCleanup
         private static readonly HashSet<MethodInfo> PatchedTagMethods = new HashSet<MethodInfo>();
         private static readonly Dictionary<MethodBase, Dictionary<string, string>> TagCaches =
             new Dictionary<MethodBase, Dictionary<string, string>>();
+        private static int tagCharacters;
         private static Locale cachedTagLocale;
         private static object cachedTagPack;
         private static volatile bool startupTagCacheActive;
@@ -387,9 +387,30 @@ namespace PerformanceImprove.LoadCleanup
                 setLoadedEntryDelegate?.Invoke(cache, guid, offset, blueprint);
         }
 
+        // Keep optional Mono mapping APIs out of the Harmony patch's JIT path.
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        internal static Stream TryMapPack(string path, long length)
+        {
+            try
+            {
+                using var file = File.OpenRead(path);
+                if (length <= 0 || length > MaxPackBytes || file.Length != length) return null;
+                using var map = MemoryMappedFile.CreateFromFile(file, null, 0, MemoryMappedFileAccess.Read,
+                    HandleInheritability.None, leaveOpen: true);
+                // Batch the serializer's tiny reads before crossing into the mapped view.
+                return new BufferedStream(map.CreateViewStream(0, length, MemoryMappedFileAccess.Read));
+            }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException || ex is NotSupportedException)
+            {
+                entry?.Logger?.Log("FastBlueprintLoading: using game pack reader. " + ex.Message);
+                return null;
+            }
+        }
+
         private static void CacheInitPostfix(BlueprintsCache __instance)
         {
             if (!Enabled || !RuntimeOn || __instance == null) return;
+            Stream pendingView = null;
             try
             {
                 string path = BundlesLoadService.BundlesPath("blueprints-pack.bbp");
@@ -401,9 +422,9 @@ namespace PerformanceImprove.LoadCleanup
                     return;
 
                 Stopwatch sw = Stopwatch.StartNew();
-                byte[] bytes = File.ReadAllBytes(path);
-                var ms = new MemoryStream(bytes, writable: false);
-                var binReader = new BinaryReader(ms);
+                pendingView = TryMapPack(path, info.Length);
+                if (pendingView == null) return;
+                var binReader = new BinaryReader(pendingView);
                 PropertyInfo assetListProp = AccessTools.Property(typeof(UnityObjectConverter), "AssetList")
                     ?? throw new MissingMemberException(typeof(UnityObjectConverter).FullName, "AssetList");
                 object assetList = assetListProp.GetValue(null, null);
@@ -421,8 +442,8 @@ namespace PerformanceImprove.LoadCleanup
                 ReleaseStartupPackOnly();
                 lock (PackStateLock)
                 {
-                    memStream = ms;
                     memReader = binReader;
+                    pendingView = null;
                     memSerializer = serializer;
                     startupPackInstance = __instance;
                     packLockObj = lockObj;
@@ -431,12 +452,13 @@ namespace PerformanceImprove.LoadCleanup
                 }
 
                 sw.Stop();
-                StartupPackMegabytes = bytes.Length / (1024L * 1024L);
+                StartupPackMegabytes = info.Length / (1024L * 1024L);
                 StartupPackLoadMs = sw.ElapsedMilliseconds;
-                entry?.Logger?.Log("FastBlueprintLoading: buffered " + StartupPackMegabytes + " MB pack in " + StartupPackLoadMs + " ms.");
+                entry?.Logger?.Log("FastBlueprintLoading: mapped " + StartupPackMegabytes + " MiB pack in " + StartupPackLoadMs + " ms.");
             }
             catch (Exception ex)
             {
+                try { pendingView?.Dispose(); } catch { }
                 ReleaseStartupPackOnly();
                 RecordFault("CacheInitPostfix", ex);
             }
@@ -453,7 +475,7 @@ namespace PerformanceImprove.LoadCleanup
 
             lock (lockTarget)
             {
-                if (!startupPackActive || !ReferenceEquals(__instance, startupPackInstance) || memStream == null || memSerializer == null)
+                if (!startupPackActive || !ReferenceEquals(__instance, startupPackInstance) || memReader == null || memSerializer == null)
                     return true;
 
                 if (!tryGetLoadedEntryDelegate(__instance, guid, out uint offset, out SimpleBlueprint existing))
@@ -471,7 +493,7 @@ namespace PerformanceImprove.LoadCleanup
                     return false;
                 }
 
-                memStream.Position = offset;
+                memReader.BaseStream.Position = offset;
                 SimpleBlueprint bp = null;
                 try
                 {
@@ -514,8 +536,10 @@ namespace PerformanceImprove.LoadCleanup
             {
                 startupTagCacheActive = false;
                 TagCaches.Clear();
+                tagCharacters = 0;
                 cachedTagPack = null;
             }
+            StartupModOptimizer.ReleaseCodexIndexes();
         }
 
         private static void ReleaseStartupPackOnly()
@@ -538,15 +562,13 @@ namespace PerformanceImprove.LoadCleanup
         {
             lock (PackStateLock)
             {
-                bool wasActive = startupPackActive || memStream != null;
+                bool wasActive = startupPackActive || memReader != null;
                 startupPackActive = false;
                 startupPackInstance = null;
                 packLockObj = null;
                 memSerializer = null;
                 try { memReader?.Dispose(); } catch { }
-                try { memStream?.Dispose(); } catch { }
                 memReader = null;
-                memStream = null;
                 if (wasActive) PackReleased = true;
             }
         }
@@ -665,6 +687,7 @@ namespace PerformanceImprove.LoadCleanup
             lock (TagLock)
             {
                 TagCaches.Clear();
+                tagCharacters = 0;
                 cachedTagPack = null;
                 startupTagCacheActive = true;
             }
@@ -753,6 +776,7 @@ namespace PerformanceImprove.LoadCleanup
                     cachedTagLocale = locale;
                     cachedTagPack = LocalizationManager.CurrentPack;
                     TagCaches.Clear();
+                    tagCharacters = 0;
                 }
 
                 if (!TagCaches.TryGetValue(__originalMethod, out var cache))
@@ -769,13 +793,17 @@ namespace PerformanceImprove.LoadCleanup
             }
         }
 
-        private static void TagEncyclopediaPostfix(string __0, string __result, Dictionary<string, string> __state)
+        private static void TagEncyclopediaPostfix(MethodBase __originalMethod, string __0, string __result, Dictionary<string, string> __state)
         {
             if (__state == null || !startupTagCacheActive || string.IsNullOrEmpty(__0) || __result == null) return;
             lock (TagLock)
             {
-                if (__state.Count < 8192)
-                    __state[__0] = __result;
+                // Bound UTF-16 payload across all mod caches, including long descriptions.
+                long length = (long)__0.Length + __result.Length;
+                if (__state.Count >= 8192 || length > 8 * 1024 * 1024 - tagCharacters ||
+                    !TagCaches.TryGetValue(__originalMethod, out var cache) || cache != __state || cache.ContainsKey(__0)) return;
+                cache.Add(__0, __result);
+                tagCharacters += (int)length;
             }
         }
 

@@ -128,6 +128,7 @@ internal static class Program
         FastFontRendering = false,
         FastBlueprintLoading = false,
         SkipSaveGc = false,
+        ResponsiveLoading = false,
         DeferDistantReflectionProbes = false
     };
 
@@ -152,12 +153,19 @@ internal static class Program
             Check(PerformanceImprove.Main.AnyLoadFeatureEnabled(atlasOnly) && PerformanceImprove.Main.AnyLoadFeatureEnabled(portraitsOnly),
                 "texture reuse and portrait streaming can each run alone");
             LoadGuardChecks.VerifyCleanup(Check);
+            PrivateMemoryChecks.Run(Check);
+            PackMemoryChecks.Run(Check);
             LoadGuardChecks.VerifySaveHook(Check);
+            LoadWaitChecks.Run(Check);
             RankingChecks.Run(Check);
             PreviewChecks.Run(Check);
             SpellbookBufferChecks.Run(Check);
             ControllerChecks.Run(Check);
             SkeletonChecks.Run(Check);
+            LightJobChecks.Run(Check);
+            DxtChecks.Run(Check);
+            DxtPatchChecks.Run(Check);
+            ReadbackChecks.Run(Check);
             ProbeChecks.Run(Check);
             CacheChecks.Run(Check);
             PlaceholderChecks.Run(Check);
@@ -1085,6 +1093,7 @@ internal static class Program
                   SurrogateBpCache.GetAbilities().Count == 2 &&
                   StartupModOptimizer.CodexFastAdds == 3,
                 "CodexLib AddResource routes through O(1) fast prefix and deduplicates");
+            CodexIndexChecks.Run(Check, SurrogateBpCache.GetAbilities(), SurrogateBpCache.AddResource, new FakeAbilityBp());
 
             // Toggling FastCodex off falls back to original
             StartupModOptimizer.Configure(false, false);
@@ -1725,7 +1734,7 @@ internal static class Program
               !FastBlueprintLoading.ShouldUseInMemoryPack(true, true, 15999, 240_000_000L) &&
               !FastBlueprintLoading.ShouldUseInMemoryPack(true, true, 32422, 0L) &&
               !FastBlueprintLoading.ShouldUseInMemoryPack(true, true, 32422, FastBlueprintLoading.MaxPackBytes + 1L),
-            "FastBlueprintLoading enforces >= 16 GB RAM and bounded pack size for in-memory buffer");
+            "FastBlueprintLoading enforces >= 16 GB RAM and bounded pack size for read-only mapping");
 
         var pubObj = FastBlueprintLoading.CreateCompiledFactory(typeof(DummyPublicCtorObj))() as DummyPublicCtorObj;
         var privObj = FastBlueprintLoading.CreateCompiledFactory(typeof(DummyPrivateCtorObj))() as DummyPrivateCtorObj;
@@ -1953,6 +1962,8 @@ internal static class Program
               !dflt.IncrementalGcForce && !dflt.IncrementalGcAutoDisabled,
             "Debug, crash-guard override, and legacy-save tolerance flags stay false by default");
         var cfgSaveGcOnly = CreateAllLoadFlagsOff(); cfgSaveGcOnly.SkipSaveGc = true;
+        var loadWaitOnly = CreateAllLoadFlagsOff(); loadWaitOnly.ResponsiveLoading = true;
+        Check(PerformanceImprove.Main.AnyLoadFeatureEnabled(loadWaitOnly), "ResponsiveLoading alone activates the loading slot");
         var cfgDistantOnly = CreateAllLoadFlagsOff(); cfgDistantOnly.DeferDistantReflectionProbes = true;
         Check(PerformanceImprove.Main.AnyLoadFeatureEnabled(cfgSaveGcOnly) &&
               PerformanceImprove.Main.AnyLoadFeatureEnabled(cfgDistantOnly),
@@ -1964,6 +1975,8 @@ internal static class Program
             FastCharGenAndLevelUp = false,
             FastBlueprintLoading = false,
             SkipSaveGc = false,
+            ResponsiveLoading = false,
+            EarlyLightJobs = true,
             DeferDistantReflectionProbes = false
         };
         string xml;
@@ -1971,6 +1984,7 @@ internal static class Program
         using (var r = new StringReader(xml))
         {
             var copy = (Configuration)ser.Deserialize(r);
+            Check(!copy.ResponsiveLoading && copy.EarlyLightJobs, "worker scheduling options round-trip independently");
             Check(!copy.FastCharGenAndLevelUp && !copy.FastBlueprintLoading && !copy.SkipSaveGc && !copy.DeferDistantReflectionProbes,
                 "Configuration XML round-trips disabled optimization flags cleanly");
         }

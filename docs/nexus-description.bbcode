@@ -39,6 +39,14 @@ Speeds up character effect lookups and reduces temporary allocations in combat q
 Loading a save now preserves the new area's NPC queue and prepares actors needed for active animations. Distant NPCs, font prewarming and background leveling share a frame budget. Low memory limits preloading and keeps native cleanup enabled.
 读档时保留新区域的 NPC 队列，提前准备正在播放的动画所需角色。远处 NPC、字体预热和后台补级共享帧预算。内存紧张时减少预加载，保留游戏原有清理流程。[/*]
 
+[*][b]Loading and memory / 读档与内存[/b] [color=#5cb85c][b]ON / 默认开启[/b][/color]
+The loading screen keeps updating during background save reads. The mod can map the blueprint pack read-only and split large DXT5 character textures across workers on systems with at least eight logical processors.
+后台读取存档时加载画面继续刷新。启动时尝试只读映射蓝图包。至少 8 个逻辑处理器时，加载期间可并行压缩大型 DXT5 角色贴图。[/*]
+
+[*][b]Direct texture readback and early lighting jobs / 直接回读和提前提交光照任务[/b] [color=#f0ad4e][b]OFF / 默认关闭[/b][/color]
+Direct readback skips a pixel copy. Enable the atlas queue, disable atlas reuse, and restart to try it. Early lighting jobs may increase CPU usage. Test these options separately.
+直接回读可省去一次像素复制。需开启贴图队列加速，关闭图集复用并重启。提前提交光照任务可能增加 CPU 用量。建议分别试用。[/*]
+
 [*][b]Main thread diagnostics and skeleton jobs / 主线程诊断与骨骼任务[/b] [color=#f0ad4e][b]OFF / 默认关闭[/b][/color]
 In detailed diagnostics, enable main thread timing to compare CPU time, controller timings and long frames. A separate experimental option reuses the game's skeleton job buffer.
 关闭轻量诊断后，打开主线程计时可对比 CPU 时间、控制器耗时与长帧。另有独立的骨骼任务缓冲区复用实验开关。[/*]
@@ -47,13 +55,9 @@ In detailed diagnostics, enable main thread timing to compare CPU time, controll
 Loads extra party and pet icons only when you expand the buff bar. Collapsing it unbinds and recycles those icons.
 展开状态栏时才加载队员和动物伙伴的额外图标，收起时解除绑定并回收。[/*]
 
-[*][b]Friendly aura scans / 友方光环扫描[/b] [color=#f0ad4e][b]OFF / 默认关闭[/b][/color]
-Player-faction auras scan every 6 frames in combat and every 20 frames during exploration. This applies only to cylindrical auras attached to a unit that grant allies buffs through [font=Courier New]AbilityAreaEffectBuff[/font] alone. It excludes scripted effects, mixed targets, other shapes and tactical combat.
-仅对玩家阵营施放、附着在单位身上且只对友方生效的纯增益圆柱光环降频，战斗中每 6 帧、探索时每 20 帧扫描一次。带脚本的效果、其他形状与圣教军战术战斗沿用原版规则。
-
-[color=#ff4444][b]This can affect combat outcomes. / 可能影响战斗结果。[/b][/color]
-An ally entering the aura may wait for the next scan to gain the buff. An ally already inside can keep it about 5 ft beyond the edge.
-刚进入光环的队友可能要等到下次扫描才获得增益。已经获得增益的队友离开边界后，还有约 5 英尺的缓冲距离。[/*]
+[*][b]Aura target checks / 光环目标检查[/b] [color=#f0ad4e][b]OFF / 默认关闭[/b][/color]
+Auras and other area effects skip redundant roster searches for rejected targets and allocate less when spell resistance checks are unnecessary. The game retains its normal timing, range and immunity rules.
+光环和其他区域效果会跳过已判定不合格目标的名单查找，减少无需法术抗力检定时的临时分配。扫描时机、作用范围与免疫规则均由游戏决定。[/*]
 [/list]
 
 Thanks to [b]cccccjjjjoker[/b] for the party buff and friendly aura improvements. Both options are unavailable when [b]WrathTweaks[/b] is enabled.
@@ -99,9 +103,9 @@ Batches CJK font prewarming (up to 24 glyphs/frame), keeps [font=Courier New]Spe
 汉字预热拆为每帧最多 24 字分帧加载；[font=Courier New]SpellbookCopyFast[/font] 脱离诊断开关保持开启（预览复制期间为长法术列表建索引）；延续开卡预览批处理与向上滚轮防抢占修复。[/*]
 
 [*][b]Transition Memory Growth Guard ([font=Courier New]MemoryGrowthGuard[/font])[/b] [color=#5cb85c][b](Default: ON)[/b][/color]
-Tracks Unity reserved memory and Mono heap across consecutive transitions, automatically restoring both cleanup passes if growth spikes.
+Tracks Unity reserved memory, the Mono heap and Windows private memory across transitions. Sustained growth restores both cleanup passes.
 
-监测连续切图时的 Unity 预留内存与 Mono 堆增长，增长过快时提前恢复两遍清理。[/*]
+监测连续切图时的 Unity 预留内存、Mono 堆和 Windows 进程私有内存。持续增长达到阈值时恢复两遍清理。[/*]
 
 [*][b]Three Experimental Optimizations[/b] [color=#f0ad4e][b](Default: OFF)[/b][/color]
 [font=Courier New]ReuseCharacterAtlases[/font] (reuses unchanged character atlas channels), [font=Courier New]FastCustomNpcPortraits[/font] (defers supported portrait decodes; requires restart), and [font=Courier New]FastProgressionPanel[/font] (skips redundant refreshes & reuses class rows).
@@ -122,8 +126,8 @@ Tracks Unity reserved memory and Mono heap across consecutive transitions, autom
 [font=Courier New]TooltipDataChanged[/font] 从 4,855.1 ms 降至 219.8 ms，上下滚轮耗时持平（0.066 vs 0.065 ms）。[/*]
 
 [*][b]Dynamic Fonts, Blueprints & Save GC ([font=Courier New]FastFontRendering[/font], [font=Courier New]FastBlueprintLoading[/font], [font=Courier New]SkipSaveGc[/font])[/b] [color=#5cb85c][b](Default: ON)[/b][/color]
-[b]508–515 glyphs[/b] prewarmed in [b]67–68 ms[/b] ([font=Courier New]36 px / 2048x2048[/font] atlas); [b]228 MB[/b] blueprint pack buffered in [b]67–202 ms[/b] & tag cache in [b]37–73 ms[/b]; skips blocking save-time [font=Courier New]GC.Collect()[/font] under safe memory limits.
-活跃字体预热 508–515 字仅需 67–68 ms；228 MB 蓝图包缓冲耗时 67–202 ms、百科标签 37–73 ms；内存安全时跳过保存期同步 GC。[/*]
+[b]508–515 glyphs[/b] prewarmed in [b]67–68 ms[/b] ([font=Courier New]36 px / 2048x2048[/font] atlas). A read-only blueprint mapping avoids allocating a full managed copy. Save-time collection can be skipped with sufficient memory.
+活跃字体预热 508–515 字耗时 67–68 ms。蓝图包只读映射可省去整包托管数组，内存充足时允许跳过存档时的一次同步 GC。[/*]
 
 [*][b]Old Saves with TabletopTweaks ([font=Courier New]SkipNoOpSaveUpgrades[/font])[/b] [color=#5cb85c][b](Default: ON)[/b][/color]
 [b]102.8 s -> 5.1 s (~20x faster)[/b] on a 32 MB pre-TTT save ([b]333/338[/b] files skipped; saves with TTT [font=Courier New]-117[/font] already load in ~2.2 s).

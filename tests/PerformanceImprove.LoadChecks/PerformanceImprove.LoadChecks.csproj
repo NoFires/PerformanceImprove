@@ -10,6 +10,7 @@
     <Reference Include="UnityModManager"><HintPath>$(Managed)\UnityModManager\UnityModManager.dll</HintPath></Reference>
     <Reference Include="UnityEngine.CoreModule"><HintPath>$(Managed)\UnityEngine.CoreModule.dll</HintPath></Reference>
     <Reference Include="Assembly-CSharp"><HintPath>$(Managed)\Assembly-CSharp.dll</HintPath></Reference>
+    <Reference Include="DXTCompressor"><HintPath>$(Managed)\DXTCompressor.dll</HintPath></Reference>
     <Reference Include="UniRx"><HintPath>$(Managed)\UniRx.dll</HintPath></Reference>
     <Reference Include="Owlcat.Runtime.UI"><HintPath>$(Managed)\Owlcat.Runtime.UI.dll</HintPath></Reference>
     <Reference Include="Owlcat.Runtime.Core"><HintPath>$(Managed)\Owlcat.Runtime.Core.dll</HintPath></Reference>

@@ -63,11 +63,19 @@ internal static class LoadGuardChecks
             harmony.Patch(tick, prefix: new HarmonyMethod(typeof(LoadGuardChecks), nameof(SimulateTick)) { priority = Priority.Last });
             tick.Invoke(loading, null);
             check(activeDuringTick && !TextureBurst.Active, "texture burst closes on every yield, not just at the end of the stage");
+            check(TextureBurst.Compressing, "DXT work may continue between ticks of the same loading stage");
+            TextureBurst.Enabled = false;
+            check(!TextureBurst.Compressing, "the texture toggle blocks new helper work immediately");
+            TextureBurst.Enabled = true;
+            TextureBurst.RuntimeOn = false;
+            check(!TextureBurst.Compressing, "the mod toggle blocks new helper work immediately");
+            TextureBurst.RuntimeOn = true;
             tickError = new InvalidOperationException("test load failure");
             Exception observed = null;
             try { tick.Invoke(loading, null); }
             catch (TargetInvocationException ex) { observed = ex.InnerException; }
             check(ReferenceEquals(observed, tickError) && !TextureBurst.Active, "texture burst resets on failure and preserves the original exception");
+            check(!TextureBurst.Compressing, "DXT helper window closes on loading error");
             tickError = null;
             current.SetValue(loading, null);
             tick.Invoke(loading, null);

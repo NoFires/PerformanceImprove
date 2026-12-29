@@ -117,7 +117,15 @@ internal static class CacheChecks
             TagEncyclopediaEntries("switch");
             check(TagEncyclopediaEntries("switch") == "switchenGB",
                 "cache test reentrant language switch does not insert old text into the new cache");
+            int beforeLimit = Calls;
+            var used = AccessTools.Field(typeof(FastBlueprintLoading), "tagCharacters");
+            used.SetValue(null, 8 * 1024 * 1024 - 1);
+            TagEncyclopediaEntries("over budget");
+            TagEncyclopediaEntries("over budget");
+            TagEncyclopediaEntries("switch");
+            check(Calls == beforeLimit + 2, "tag budget rejects new text and keeps existing cache hits");
             FastBlueprintLoading.ReleaseStartupCaches();
+            check((int)used.GetValue(null) == 0, "main menu releases the combined tag budget");
             Calls = 0;
             TagEncyclopediaEntries("one");
             TagEncyclopediaEntries("one");

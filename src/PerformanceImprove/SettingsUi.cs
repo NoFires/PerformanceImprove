@@ -244,6 +244,13 @@ namespace PerformanceImprove
                     });
                 }
 
+                bool responsive = GUILayout.Toggle(config.ResponsiveLoading, L10n.Get("sec.loading.responsive.label", zh));
+                if (responsive != config.ResponsiveLoading)
+                    ApplyLoadToggle(ref config.ResponsiveLoading, responsive, LoadFeature.ConfigureResponsiveLoading, syncLoadSlot);
+                if (config.ResponsiveLoading)
+                    GUILayout.Label(L10n.Format("sec.loading.responsive.hint", zh, OnOff(LoadCleanup.LoadWait.Active, zh),
+                        LoadCleanup.LoadWait.DeferredFrames), hintStyle);
+
                 bool skipSaveGc = GUILayout.Toggle(config.SkipSaveGc, L10n.Get("sec.loading.save_gc.label", zh));
                 if (skipSaveGc != config.SkipSaveGc)
                     ApplyLoadToggle(ref config.SkipSaveGc, skipSaveGc, v => LoadFeature.ConfigureSkipSaveGc(v), syncLoadSlot);
@@ -403,8 +410,11 @@ namespace PerformanceImprove
                 bool optimize = GUILayout.Toggle(config.RuntimeOptimizations, L10n.Get("runtime.optimize", zh));
                 bool shared = GUILayout.Toggle(config.SharedFrameBudget, L10n.Get("runtime.budget", zh));
                 bool skeleton = GUILayout.Toggle(config.ReuseSkeletonJobs, L10n.Get("runtime.skeleton", zh));
-                if (optimize != config.RuntimeOptimizations || shared != config.SharedFrameBudget || skeleton != config.ReuseSkeletonJobs)
+                bool lights = GUILayout.Toggle(config.EarlyLightJobs, L10n.Get("runtime.lights", zh));
+                if (optimize != config.RuntimeOptimizations || shared != config.SharedFrameBudget ||
+                    skeleton != config.ReuseSkeletonJobs || lights != config.EarlyLightJobs)
                 {
+                    config.EarlyLightJobs = lights;
                     config.ReuseSkeletonJobs = skeleton;
                     config.RuntimeOptimizations = optimize;
                     config.SharedFrameBudget = shared;
@@ -415,6 +425,9 @@ namespace PerformanceImprove
                     }
                 }
                 GUILayout.Label(L10n.Get("runtime.help", zh), hintStyle);
+                if (config.EarlyLightJobs)
+                    GUILayout.Label(L10n.Format("runtime.lights_stats", zh, OnOff(Runtime.LightJobs.Enabled, zh),
+                        Runtime.LightJobs.Hits), hintStyle);
                 if (config.ReuseSkeletonJobs)
                     GUILayout.Label(L10n.Format("runtime.skeleton_stats", zh, OnOff(Runtime.SkeletonBuffer.Enabled, zh),
                         Runtime.SkeletonBuffer.Hits, Runtime.SkeletonBuffer.LastRequested, Runtime.SkeletonBuffer.LastCapacity), hintStyle);
@@ -587,7 +600,11 @@ namespace PerformanceImprove
                 bool fastTexture = GUILayout.Toggle(config.FastTextureWait, L10n.Get("sec.adv.fast_texture.label", zh));
                 if (fastTexture != config.FastTextureWait)
                     ApplyLoadToggle(ref config.FastTextureWait, fastTexture, v => LoadFeature.ConfigureTexture(v, config.TextureWaitBurst), syncLoadSlot);
-                GUILayout.Label(L10n.Format("sec.adv.fast_texture.hint", zh, LoadFeature.PumpedTextures), hintStyle);
+                GUILayout.Label(L10n.Format("sec.adv.fast_texture.hint", zh, LoadFeature.PumpedTextures,
+                    LoadCleanup.DxtWorker.Assisted), hintStyle);
+                config.DirectTextureReadback = GUILayout.Toggle(config.DirectTextureReadback, L10n.Get("sec.adv.direct_readback.label", zh));
+                GUILayout.Label(L10n.Format("sec.adv.direct_readback.hint", zh, LoadCleanup.DxtReadback.Completed,
+                    LoadCleanup.DxtReadback.Failed), hintStyle);
 
                 bool friendlyAuraScans = GUILayout.Toggle(config.FriendlyAuraScans, L10n.Get("sec.adv.aura_scans.label", zh));
                 if (friendlyAuraScans != config.FriendlyAuraScans && (!features.Enabled || features.FriendlyAuraScans.Set(friendlyAuraScans)))

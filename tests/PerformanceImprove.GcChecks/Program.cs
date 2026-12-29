@@ -510,6 +510,7 @@ internal static class Program
             FastFontRendering = false,
             FastBlueprintLoading = false,
             SkipSaveGc = false,
+            ResponsiveLoading = false,
             DeferDistantReflectionProbes = false
         };
         Check(PerformanceImprove.Main.AnyLoadFeatureEnabled(onlyReflectCfg),
